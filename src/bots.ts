@@ -107,6 +107,11 @@ export function evidence(g: Game, target: number): string[] {
         out.push(lw.kind === 'ucciso' ? `${by.name}, ucciso dai Traditori, sospettava di lui` : `${by.name}, Fedele bandito, l'ha accusato prima di uscire`);
       }
     }
+    for (const poll of r.polls ?? []) {
+      const t = byId(g, poll.target);
+      const revealed = !t.alive && t.fate === 'bandito';
+      if (revealed && t.role === 'traditore' && poll.no.includes(target)) out.push(`nel sondaggio ha difeso ${t.name}, che era un Traditore`);
+    }
     if (r.mission && r.mission.sabotages && r.mission.squad.includes(target)) {
       out.push(`era nella squadra di "${r.mission.name}", che è stata sabotata`);
     }
@@ -300,4 +305,85 @@ export function diaryTarget(g: Game, victim: Player, rng: Rng): number | null {
   const others = alive(g).filter((p) => p.id !== victim.id);
   if (!others.length) return null;
   return mostSuspect(g, victim, others, rng).id;
+}
+
+// ---------- Tavolo interattivo ----------
+
+/** Cosa pensa un bot di qualcuno. I traditori difendono i compagni: è un indizio. */
+export function botOpinion(g: Game, bot: Player, about: Player, rng: Rng): string {
+  if (about.id === bot.id) return 'Di me? Sono la persona più onesta di questo castello.';
+  const ev = evidence(g, about.id);
+  if (bot.role === 'traditore') {
+    if (about.role === 'traditore') {
+      return rng() < 0.7
+        ? pick([`${about.name}? Mi fido. Lasciatelo stare.`, `Su ${about.name} metterei la mano sul fuoco.`, `Accusare ${about.name} è una perdita di tempo.`], rng)
+        : `${about.name}… non saprei, onestamente.`;
+    }
+    return ev.length ? `${about.name} ${pick(ev, rng)}. Fate voi.` : `${about.name} non mi convince. Parla troppo poco.`;
+  }
+  const score = sus(g, bot.id)[about.id] ?? 0;
+  if (score > 1.2) return ev.length ? `${about.name}? Non mi convince: ${pick(ev, rng)}.` : `${about.name} non mi convince, e non so spiegare perché.`;
+  if (score < -0.3) return `Di ${about.name} mi fido, per ora.`;
+  return `${about.name}? Non ho ancora capito da che parte sta.`;
+}
+
+/** Il tavolo reagisce a un'accusa: le prove pesano più delle sensazioni. */
+export function reactToAccusation(g: Game, accuser: Player, target: Player, withEvidence: boolean) {
+  for (const bot of bots(g)) {
+    if (bot.id === target.id) {
+      bump(g, bot.id, accuser.id, 0.6); // chi mi accusa lo tengo d'occhio
+      continue;
+    }
+    if (bot.role !== 'fedele') continue;
+    bump(g, bot.id, target.id, withEvidence ? 0.7 : 0.25);
+    if (!withEvidence) bump(g, bot.id, accuser.id, 0.1);
+  }
+}
+
+/** Un bot accusato si difende, spesso contrattaccando. */
+export function botDefense(g: Game, bot: Player, accuser: Player, rng: Rng): string {
+  const ev = evidence(g, accuser.id);
+  if (ev.length && rng() < 0.7) return `Parla proprio ${accuser.name}, che ${pick(ev, rng)}!`;
+  if (bot.role === 'traditore' && rng() < 0.3) return pick(['Io? Io… no. Assolutamente no.', 'Stai sbagliando persona, e lo sai.'], rng);
+  return pick([`${accuser.name}, accusi me per coprire qualcun altro.`, 'Guardate il taccuino: io sono pulito.', 'Votatemi pure. Domani vi pentirete.'], rng);
+}
+
+/** Alzata di mano: il bot è favorevole a bandire `target`? */
+export function botPollVote(g: Game, bot: Player, target: Player, rng: Rng): boolean {
+  if (bot.id === target.id) return false;
+  if (bot.role === 'traditore') {
+    if (target.role === 'traditore') return rng() < 0.25; // difendere un compagno in pubblico è rischioso, ma succede
+    return rng() < 0.75;
+  }
+  const s = sus(g, bot.id);
+  const others = alive(g).filter((p) => p.id !== bot.id);
+  const avg = others.reduce((t, p) => t + (s[p.id] ?? 0), 0) / Math.max(1, others.length);
+  return (s[target.id] ?? 0) + (rng() - 0.5) * 1.2 > avg + 0.5;
+}
+
+export type HumanReply = 'prove' | 'sbagli' | 'ribalta';
+
+/**
+ * Un umano risponde a un bot che lo accusa. Ritorna la battuta del bot.
+ * "Prove?" smaschera le accuse senza fondamento; "Ribalta" rimanda l'accusa.
+ */
+export function replyToBot(g: Game, human: Player, bot: Player, kind: HumanReply, rng: Rng): string {
+  const ev = evidence(g, human.id);
+  if (kind === 'prove') {
+    if (ev.length) {
+      for (const b of bots(g)) if (b.role === 'fedele' && b.id !== bot.id) bump(g, b.id, human.id, 0.3);
+      return `Le prove? ${human.name} ${pick(ev, rng)}.`;
+    }
+    for (const b of bots(g)) if (b.role === 'fedele' && b.id !== bot.id) {
+      bump(g, b.id, bot.id, 0.4);
+      bump(g, b.id, human.id, -0.3);
+    }
+    return pick(['Prove… nessuna. È una sensazione.', 'Non ne ho. Ma non mi fido lo stesso.', 'Lo vedrete.'], rng);
+  }
+  if (kind === 'sbagli') {
+    for (const b of bots(g)) if (b.role === 'fedele') bump(g, b.id, human.id, -0.1);
+    return pick(['Vedremo chi si sbaglia.', 'Lo dicono tutti.', 'Forse. Ma tienilo a mente: ti guardo.'], rng);
+  }
+  reactToAccusation(g, human, bot, evidence(g, bot.id).length > 0);
+  return botDefense(g, bot, human, rng);
 }

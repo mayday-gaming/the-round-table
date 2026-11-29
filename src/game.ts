@@ -59,6 +59,8 @@ export interface RoundRecord {
   event?: EventId;
   mirror?: { id: number; play: MissionPlay };
   lastWords?: { by: number; target: number; kind: 'bandito' | 'ucciso' }[];
+  accusations?: { by: number; target: number; reason: string }[];
+  polls?: { target: number; yes: number[]; no: number[] }[];
 }
 
 export function record(g: Game): RoundRecord {

@@ -9,7 +9,8 @@ import {
   botMissionPlay, botSuspicionPick, botBallot, botMurderPick, botAcceptsRecruit, botEndVote,
   learnFromVote, learnFromWhispers, learnFromMurder, botIntuition, botSquad, learnFromMission,
   botLantern, botAnswer, evidence, Question, botQuality, learnFromMirror, learnFromLastWords,
-  botLastWordsTarget, diaryTarget,
+  botLastWordsTarget, diaryTarget, botOpinion, reactToAccusation, botDefense, botPollVote, replyToBot,
+  HumanReply,
 } from './bots';
 import {
   MISSIONS, MURDER_LINES, SHIELD_LINES, WHISPER_LINE, BOT_NAMES, BOT_TALK, EVENTS, LAST_WORDS_BOT,
@@ -313,10 +314,11 @@ function showRules() {
     h('div', 'notebook',
       h('h2', '', 'Come si gioca'),
       h('ol', 'rules-list',
+      h('li', '', 'In più amici: un solo telefono. Per le scelte segrete (ruolo, missione, voto, notte) ve lo passate quando il gioco lo chiede; al Tavolo Rotondo lo mettete al centro e ogni azione chiede «chi parla?».'),
       h('li', '', 'Ognuno riceve in segreto una carta: Fedele o Traditore. I Traditori si conoscono tra loro.'),
       h('li', '', 'Missione: il capo missione (a turno) sceglie una squadra di circa metà tavolo. Solo la squadra gioca carte coperte: l\'Oro riempie il montepremi, il Sabotaggio (solo Traditori) lo svuota. Se c\'è un sabotaggio, il colpevole è per forza in squadra.'),
       h('li', '', 'Premi segreti a chi ha dato oro: Scudo (salva da un omicidio), Pugnale (voto doppio), Lanterna (di notte illumini due persone e scopri se tra loro c\'è un Traditore).'),
-      h('li', '', 'Tavolo Rotondo: leggete "Cosa sappiamo" e il 📜 Taccuino (squadre, voti, ruoli rivelati), interrogate i bot (i Traditori a volte si tradiscono), poi votate in segreto. Il bandito rivela il suo ruolo.'),
+      h('li', '', 'Tavolo Rotondo: telefono al centro, tutto è pubblico. Parlate a voce e usate i pulsanti: 🔍 Interroga un bot (anche «cosa pensi di…?»), ☝ Accusa qualcuno con una prova del taccuino o d\'istinto, ✋ Sondaggio per alzata di mano. Se un bot vi accusa, rispondete: «Che prove hai?» smaschera le accuse senza fondamento. Poi si vota in segreto e il bandito rivela il ruolo.'),
       h('li', '', 'Notte: i Traditori uccidono un Fedele (lo Scudo lo salva). Se un Traditore è stato bandito, possono invece reclutare qualcuno con una lettera.'),
       h('li', '', 'Finale: quando restate in pochi, si vota se chiudere il gioco. Se tutti dicono basta e c\'è ancora un Traditore, il montepremi è suo.'),
       ),
@@ -352,6 +354,8 @@ function openNotebook() {
     if (r.murdered !== undefined) items.push(h('p', '', `Assassinato nella notte: ${nm(r.murdered)}`));
     if (r.shielded) items.push(h('p', '', 'Notte: uno scudo ha salvato qualcuno'));
     if (r.recruited) items.push(h('p', 'red', 'Notte: una lettera è stata accettata'));
+    for (const a of r.accusations ?? []) items.push(h('p', '', `☝ ${nm(a.by)} accusa ${nm(a.target)}${a.reason ? `: ${a.reason}` : ' (sensazione)'}`));
+    for (const pl of r.polls ?? []) items.push(h('p', '', `✋ Sondaggio su ${nm(pl.target)}: sì ${pl.yes.map(nm).join(', ') || '—'} · no ${pl.no.map(nm).join(', ') || '—'}`));
     for (const lw of r.lastWords ?? []) {
       const role = byId(game, lw.by).role;
       const known = lw.kind === 'ucciso' || !byId(game, lw.by).alive;
@@ -653,32 +657,36 @@ function timingGame(p: Player, m: Mission): Promise<number> {
 
 // ---------- TAVOLO ROTONDO ----------
 
+interface ChatLine {
+  speaker: Player;
+  text: string;
+  target?: Player;
+}
+
 /**
  * Una discussione viva: i bot si accusano, gli accusati rispondono, a volte
  * qualcuno si unisce all'accusa. Usano le prove del taccuino.
  */
-function botChatter(): string[] {
+function botChatter(): ChatLine[] {
   const bots = alive(game).filter((p) => p.isBot);
   if (!bots.length) return [];
-  const lines: string[] = [];
+  const lines: ChatLine[] = [];
   let lastAccuser: Player | null = null;
   let lastTarget: Player | null = null;
   const n = Math.min(10, 3 + bots.length);
   for (let i = 0; i < n; i++) {
-    // l'accusato (se bot) risponde
-    if (lastTarget?.isBot && lastAccuser && rng() < 0.6) {
-      const reply = pick(BOT_REPLY, rng).replace('{a}', lastAccuser.name);
-      lines.push(`${lastTarget.name}: «${reply}»`);
-      const prev: Player = lastTarget;
-      lastTarget = lastAccuser;
-      lastAccuser = prev;
+    if (lastTarget?.isBot && lastAccuser && rng() < 0.55) {
+      lines.push({ speaker: lastTarget, text: pick(BOT_REPLY, rng).replace('{a}', lastAccuser.name), target: lastAccuser });
+      // una sola replica: niente ping-pong infinito
+      lastTarget = null;
+      lastAccuser = null;
       continue;
     }
-    // qualcuno si accoda all'accusa
     if (lastTarget && rng() < 0.25) {
-      const joiner = pick(bots.filter((b) => b.id !== lastTarget!.id && b.id !== lastAccuser?.id), rng);
-      if (joiner) {
-        lines.push(`${joiner.name}: «${pick(['Concordo su ' + lastTarget.name + '.', 'Anch\'io ho dubbi su ' + lastTarget.name + '.', 'Non è la prima volta che ' + lastTarget.name + ' sembra nervoso.'], rng)}»`);
+      const pool = bots.filter((b) => b.id !== lastTarget!.id && b.id !== lastAccuser?.id);
+      if (pool.length) {
+        const joiner = pick(pool, rng);
+        lines.push({ speaker: joiner, text: botOpinion(game, joiner, lastTarget, rng) });
         continue;
       }
     }
@@ -686,11 +694,11 @@ function botChatter(): string[] {
     const target = byId(game, botSuspicionPick(game, b, rng));
     const accused = Object.values(game.suspicion).reduce((s, m) => s + (m[b.id] ?? 0), 0);
     const ev = evidence(game, target.id);
-    let line: string;
-    if (accused > 2 && rng() < 0.35) line = pick(BOT_TALK.defend, rng);
-    else if (ev.length && rng() < 0.7) line = `${target.name} ${pick(ev, rng)}. Io questo non lo dimentico.`;
-    else line = pick(BOT_TALK.accuse, rng).replace('{t}', target.name);
-    lines.push(`${b.name}: «${line}»`);
+    let text: string;
+    if (accused > 2 && rng() < 0.35) text = pick(BOT_TALK.defend, rng);
+    else if (ev.length && rng() < 0.7) text = `${target.name} ${pick(ev, rng)}. Io questo non lo dimentico.`;
+    else text = pick(BOT_TALK.accuse, rng).replace('{t}', target.name);
+    lines.push({ speaker: b, text, target });
     lastAccuser = b;
     lastTarget = target;
   }
@@ -717,10 +725,11 @@ function dayBrief(): HTMLElement | null {
   return h('div', 'panel brief', ...facts.map((f) => h('p', '', f)));
 }
 
-const QUESTIONS: { q: Question; label: string }[] = [
-  { q: 'sospetto', label: 'Chi sospetti?' },
+const QUESTIONS: { q: Question | 'opinione'; label: string }[] = [
+  { q: 'sospetto', label: 'Di chi sospetti?' },
+  { q: 'opinione', label: 'Cosa pensi di…?' },
   { q: 'missione', label: 'Cosa hai giocato?' },
-  { q: 'fiducia', label: 'Perché fidarci?' },
+  { q: 'fiducia', label: 'Perché fidarci di te?' },
 ];
 
 function say(chat: HTMLElement, el: HTMLElement) {
@@ -728,61 +737,275 @@ function say(chat: HTMLElement, el: HTMLElement) {
   chat.scrollTo({ top: chat.scrollHeight, behavior: 'smooth' });
 }
 
-/** Interrogatorio: il tavolo può fare domande ai bot (le risposte dei Traditori possono tradirli). */
-function interrogation(chat: HTMLElement): HTMLElement | null {
+function bubble(who: Player | null, text: string, cls = '') {
+  const human = who && !who.isBot;
+  return h('div', `bubble ${human ? 'human' : ''} ${cls}`,
+    who ? h('b', '', `${who.name} `) : null,
+    text);
+}
+
+// ---------- pannello dal basso (bottom sheet) ----------
+
+interface Sheet {
+  body: HTMLElement;
+  close: () => void;
+  closed: Promise<void>;
+}
+
+function openSheet(title: string): Sheet {
+  const body = h('div', 'sheet-body');
+  const x = button('✕', 'icon-btn sheet-x');
+  const panel = h('div', 'sheet', h('div', 'sheet-head', h('h2', '', title), x), body);
+  const overlay = h('div', 'sheet-overlay', panel);
+  let done!: () => void;
+  const closed = new Promise<void>((r) => (done = r));
+  const close = () => {
+    overlay.remove();
+    done();
+  };
+  x.addEventListener('click', close);
+  overlay.addEventListener('click', (e) => e.target === overlay && close());
+  document.body.append(overlay);
+  return { body, close, closed };
+}
+
+/** Dentro un pannello: scegli una persona. null se il pannello viene chiuso. */
+function sheetPick(sh: Sheet, label: string, players: Player[]): Promise<Player | null> {
+  return new Promise((resolve) => {
+    const list = h('div', 'choices');
+    for (const p of players) {
+      const b = button(p.name, `choice ${p.isBot ? '' : 'human'}`);
+      b.addEventListener('click', () => resolve(p), { once: true });
+      list.append(b);
+    }
+    sh.body.replaceChildren(h('p', 'label', label), list);
+    void sh.closed.then(() => resolve(null));
+  });
+}
+
+function sheetOptions<T>(sh: Sheet, label: string, opts: { value: T; label: string; cls?: string }[]): Promise<T | null> {
+  return new Promise((resolve) => {
+    const list = h('div', 'opt-list');
+    for (const o of opts) {
+      const b = button(o.label, `opt ${o.cls ?? ''}`);
+      b.addEventListener('click', () => resolve(o.value), { once: true });
+      list.append(b);
+    }
+    sh.body.replaceChildren(h('p', 'label', label), list);
+    void sh.closed.then(() => resolve(null));
+  });
+}
+
+/** Con più amici al tavolo, ogni azione chiede chi la sta facendo. */
+async function whoSpeaks(sh: Sheet, verb: string): Promise<Player | null> {
+  const hs = alive(game).filter((p) => !p.isBot);
+  if (hs.length === 1) return hs[0];
+  if (!hs.length) return null;
+  return sheetPick(sh, `Chi ${verb}?`, hs);
+}
+
+// ---------- Tavolo Rotondo interattivo ----------
+
+interface TableState {
+  chat: HTMLElement;
+  questions: number;
+  accusations: Map<number, number>;
+  polls: number;
+  counters: () => void;
+}
+
+/** Bolla di un bot che accusa un umano: l'umano può rispondere. */
+function chatLine(t: TableState, line: ChatLine) {
+  const el = bubble(line.speaker, `«${line.text}»`);
+  const tgt = line.target;
+  if (tgt && !tgt.isBot && tgt.alive && line.speaker.isBot) {
+    const row = h('div', 'reply-row', h('span', 'hint', `${tgt.name}, rispondi:`));
+    const opts: [HumanReply, string, string][] = [
+      ['prove', 'Che prove hai?', 'Che prove hai?'],
+      ['sbagli', 'Ti sbagli', 'Ti sbagli, sono Fedele.'],
+      ['ribalta', 'Ribalta', `Sei tu a dover spiegare, ${line.speaker.name}.`],
+    ];
+    for (const [k, label, said] of opts) {
+      const b = button(label, 'reply-btn');
+      b.addEventListener('click', () => {
+        row.remove();
+        say(t.chat, bubble(tgt, said));
+        const answer = replyToBot(game, tgt, line.speaker, k, rng);
+        setTimeout(() => {
+          say(t.chat, bubble(line.speaker, `«${answer}»`));
+          sfxFlip();
+        }, 800);
+      }, { once: true });
+      row.append(b);
+    }
+    el.append(row);
+  }
+  say(t.chat, el);
+}
+
+async function doInterrogate(t: TableState) {
   const bots = alive(game).filter((p) => p.isBot);
-  if (!bots.length) return null;
-  let left = Math.min(8, bots.length + 3) + (game.event === 'banchetto' ? 4 : 0);
-  const counter = h('span', 'hint');
-  const qs = h('div', 'q-row');
-  const who = h('div', 'chip-scroll');
-  let target: Player | null = null;
-  const upd = () => (counter.textContent = left ? `${left} domande` : 'finite');
-  for (const b of bots) {
-    const chip = button(b.name, 'chip bot pick');
-    chip.addEventListener('click', () => {
-      target = b;
-      who.querySelectorAll('.pick').forEach((c) => c.classList.toggle('selected', c === chip));
-      qs.querySelectorAll('button').forEach((x) => ((x as HTMLButtonElement).disabled = left <= 0));
-    });
-    who.append(chip);
+  if (!bots.length) return void say(t.chat, bubble(null, 'Al tavolo non ci sono bot da interrogare: chiedete a voce!', 'sys'));
+  if (t.questions <= 0) return void say(t.chat, bubble(null, 'Le domande sono finite: ora decidete.', 'sys'));
+  const sh = openSheet(`Interroga · ${t.questions} domande`);
+  const bot = await sheetPick(sh, 'A chi chiedete?', bots);
+  if (!bot) return;
+  const q = await sheetOptions(sh, `Cosa chiedete a ${bot.name}?`, QUESTIONS.map((x) => ({ value: x.q, label: x.label })));
+  if (!q) return;
+  let about: Player | null = null;
+  if (q === 'opinione') {
+    about = await sheetPick(sh, `Cosa pensa ${bot.name} di…`, alive(game).filter((p) => p.id !== bot.id));
+    if (!about) return;
   }
-  for (const { q, label } of QUESTIONS) {
-    const qb = button(label, 'q-btn');
-    qb.disabled = true;
-    qb.addEventListener('click', () => {
-      if (!target || left <= 0) return;
-      left--;
-      upd();
-      say(chat, h('p', 'bubble ask', `→ ${target.name}: ${label}`));
-      const t = target;
-      setTimeout(() => {
-        say(chat, h('p', 'bubble', `${t.name}: «${botAnswer(game, t, q, rng)}»`));
-        sfxFlip();
-      }, 700 + rng() * 600);
-      if (left <= 0) qs.querySelectorAll('button').forEach((x) => ((x as HTMLButtonElement).disabled = true));
-    });
-    qs.append(qb);
+  sh.close();
+  t.questions--;
+  t.counters();
+  const label = q === 'opinione' ? `Cosa pensi di ${about!.name}?` : QUESTIONS.find((x) => x.q === q)!.label;
+  say(t.chat, bubble(null, `→ ${bot.name}: ${label}`, 'ask'));
+  await sleep(700 + rng() * 600);
+  const answer = q === 'opinione' ? botOpinion(game, bot, about!, rng) : botAnswer(game, bot, q, rng);
+  say(t.chat, bubble(bot, `«${answer}»`));
+  sfxFlip();
+}
+
+async function doAccuse(t: TableState) {
+  const sh = openSheet('Accusa');
+  const by = await whoSpeaks(sh, 'accusa');
+  if (!by) return;
+  const used = t.accusations.get(by.id) ?? 0;
+  if (used >= 2) {
+    sh.close();
+    return void say(t.chat, bubble(null, `${by.name} ha già accusato due volte a questo tavolo.`, 'sys'));
   }
-  upd();
-  return h('div', 'panel interrog',
-    h('div', 'panel-head', h('h2', '', 'Interroga un bot'), counter),
-    who, qs);
+  const target = await sheetPick(sh, `${by.name}, chi accusi?`, alive(game).filter((p) => p.id !== by.id));
+  if (!target) return;
+  const ev = evidence(game, target.id);
+  const reason = await sheetOptions(sh, `Perché accusi ${target.name}?`, [
+    ...ev.slice(0, 4).map((e) => ({ value: e, label: `${target.name} ${e}`, cls: 'proof' })),
+    { value: '', label: 'È una sensazione', cls: '' },
+  ]);
+  if (reason === null) return;
+  sh.close();
+  t.accusations.set(by.id, used + 1);
+  const r = record(game);
+  r.accusations = [...(r.accusations ?? []), { by: by.id, target: target.id, reason }];
+  say(t.chat, bubble(by, reason ? `Accuso ${target.name}: ${reason}.` : `Accuso ${target.name}. Non ho prove, ma il mio istinto non sbaglia.`, 'accuse'));
+  sfxHeart();
+  reactToAccusation(game, by, target, !!reason);
+  if (target.isBot) {
+    await sleep(900);
+    say(t.chat, bubble(target, `«${botDefense(game, target, by, rng)}»`));
+  } else {
+    say(t.chat, bubble(null, `${target.name}, difenditi a voce!`, 'sys'));
+  }
+  // un altro bot dice la sua
+  const others = alive(game).filter((p) => p.isBot && p.id !== target.id);
+  if (others.length && rng() < 0.6) {
+    await sleep(1100);
+    const o = pick(others, rng);
+    say(t.chat, bubble(o, `«${botOpinion(game, o, target, rng)}»`));
+  }
+}
+
+async function doPoll(t: TableState) {
+  if (t.polls <= 0) return void say(t.chat, bubble(null, 'Basta sondaggi: è ora di votare davvero.', 'sys'));
+  const sh = openSheet('Alzata di mano');
+  const by = await whoSpeaks(sh, 'propone il sondaggio');
+  if (!by) return;
+  const target = await sheetPick(sh, 'Su chi si alza la mano? «Chi vuole bandire…»', alive(game).filter((p) => p.id !== by.id));
+  if (!target) return;
+  // gli amici alzano la mano davvero: qui si segna chi l'ha alzata
+  const hs = alive(game).filter((p) => !p.isBot && p.id !== target.id);
+  const yes = new Set<number>(by.id !== target.id ? [by.id] : []);
+  if (hs.length) {
+    await new Promise<void>((resolve) => {
+      const list = h('div', 'choices');
+      for (const p of hs) {
+        const b = button(`✋ ${p.name}`, `choice human ${yes.has(p.id) ? 'selected' : ''}`);
+        b.addEventListener('click', () => {
+          if (yes.has(p.id)) yes.delete(p.id);
+          else yes.add(p.id);
+          b.classList.toggle('selected', yes.has(p.id));
+        });
+        list.append(b);
+      }
+      const ok = button('Contate le mani', 'btn small');
+      ok.addEventListener('click', () => resolve(), { once: true });
+      void sh.closed.then(() => resolve());
+      sh.body.replaceChildren(h('p', 'label', `Chi vuole bandire ${target.name}? Toccate chi ha alzato la mano.`), list, ok);
+    });
+  }
+  sh.close();
+  t.polls--;
+  t.counters();
+  const no: number[] = hs.filter((p) => !yes.has(p.id)).map((p) => p.id);
+  for (const b of alive(game).filter((p) => p.isBot && p.id !== target.id)) {
+    if (botPollVote(game, b, target, rng)) yes.add(b.id);
+    else no.push(b.id);
+  }
+  const r = record(game);
+  r.polls = [...(r.polls ?? []), { target: target.id, yes: [...yes], no }];
+  say(t.chat, bubble(by, `Alzate la mano: chi vuole bandire ${target.name}?`, 'accuse'));
+  await sleep(900);
+  sfxHeart();
+  const res = h('div', 'bubble poll',
+    h('b', '', `✋ ${yes.size} per bandire ${target.name}`),
+    h('div', 'poll-names', [...yes].map(nm).join(', ') || 'nessuno'),
+    h('b', '', `✊ ${no.length} contrari`),
+    h('div', 'poll-names', no.map(nm).join(', ') || 'nessuno'),
+  );
+  say(t.chat, res);
 }
 
 async function discussion() {
   const timer = h('div', 'timer');
+  const plus = button('+1′', 'chip pick');
   const chat = h('div', 'chat');
   const go = button('Si vota');
-  const scr = render(
-    h('div', 'table-head', h('h1', '', 'Tavolo Rotondo'), discussionSeconds ? timer : null),
-    dayBrief(),
-    interrogation(chat),
+  const t: TableState = {
     chat,
+    questions: Math.min(8, alive(game).filter((p) => p.isBot).length + 3) + (game.event === 'banchetto' ? 4 : 0),
+    accusations: new Map(),
+    polls: 2,
+    counters: () => undefined,
+  };
+  const qBtn = button('', 'tool');
+  const aBtn = button('', 'tool');
+  const pBtn = button('', 'tool');
+  t.counters = () => {
+    qBtn.replaceChildren(h('span', 'tool-ico', '🔍'), h('span', '', 'Interroga'), h('small', '', String(t.questions)));
+    aBtn.replaceChildren(h('span', 'tool-ico', '☝'), h('span', '', 'Accusa'));
+    pBtn.replaceChildren(h('span', 'tool-ico', '✋'), h('span', '', 'Sondaggio'), h('small', '', String(t.polls)));
+  };
+  t.counters();
+  let busy = false;
+  const guard = (fn: (t: TableState) => Promise<void>) => async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      await fn(t);
+    } finally {
+      busy = false;
+    }
+  };
+  qBtn.addEventListener('click', guard(doInterrogate));
+  aBtn.addEventListener('click', guard(doAccuse));
+  pBtn.addEventListener('click', guard(doPoll));
+
+  const scr = render(
+    h('div', 'table-head', h('h1', '', 'Tavolo Rotondo'), discussionSeconds ? h('div', 'timer-box', timer, plus) : null),
+    dayBrief(),
+    chat,
+    h('div', 'tool-row', qBtn, aBtn, pBtn),
     go,
   );
   scr.classList.add('table');
+  if (humans.filter((p) => p.alive).length > 1) {
+    say(chat, bubble(null, 'Mettete il telefono al centro del tavolo: da qui in poi è tutto pubblico. Parlate a voce, e usate i pulsanti sotto per accusare, interrogare i bot e contare le mani.', 'sys'));
+  }
+
   let left = discussionSeconds;
+  plus.addEventListener('click', () => (left += 60));
   let stop = false;
   const tick = async () => {
     while (!stop && left > 0) {
@@ -794,18 +1017,23 @@ async function discussion() {
     if (!stop && discussionSeconds) {
       timer.textContent = '0:00';
       sfxBell();
+      say(chat, bubble(null, 'Il tempo è scaduto. Si vota!', 'sys'));
     }
   };
   void tick();
   void (async () => {
     for (const line of botChatter()) {
-      await sleep(2200 + rng() * 2600);
+      await sleep(2600 + rng() * 3000);
       if (stop) return;
-      say(chat, h('p', 'bubble', line));
+      // mentre qualcuno usa un pannello, i bot aspettano
+      while (busy && !stop) await sleep(400);
+      if (stop) return;
+      chatLine(t, line);
     }
   })();
   await clicked(go);
   stop = true;
+  document.querySelectorAll('.sheet-overlay').forEach((o) => o.remove());
 }
 
 async function collectVotes(candidates: number[], voters: Player[], title: string): Promise<Ballot[]> {
