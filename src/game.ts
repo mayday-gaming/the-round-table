@@ -1,0 +1,300 @@
+// Logica pura del gioco: nessun DOM qui dentro, così si può testare.
+
+export type Role = 'fedele' | 'traditore';
+export type Item = 'scudo' | 'pugnale';
+export type MissionPlay = 'oro' | 'sabotaggio';
+
+export interface Player {
+  id: number;
+  name: string;
+  role: Role;
+  alive: boolean;
+  fate: null | 'bandito' | 'assassinato';
+  item: Item | null;
+  wasRecruited: boolean;
+  isBot: boolean;
+}
+
+export interface Mission {
+  id: string;
+  name: string;
+  flavor: string;
+  gold: number; // valore di ogni carta oro
+  sabotage: number; // perdita per ogni sabotaggio
+  maxSabotage: number; // missione riuscita se sabotaggi <= maxSabotage
+  reward: Item;
+}
+
+export type Rng = () => number;
+
+export interface Game {
+  players: Player[];
+  pot: number;
+  round: number;
+  initialTraitors: number;
+  finalSize: number;
+  pendingRecruit: boolean;
+  usedMissions: string[];
+  log: string[];
+  /** sospetti dei bot: bot -> bersaglio -> punteggio */
+  suspicion: Record<number, Record<number, number>>;
+}
+
+export const MIN_PLAYERS = 4;
+export const MAX_PLAYERS = 12;
+
+export function defaultTraitors(n: number): number {
+  if (n <= 5) return 1;
+  if (n <= 8) return 2;
+  return 3;
+}
+
+export function defaultFinalSize(n: number): number {
+  return n <= 6 ? 3 : 4;
+}
+
+export function shuffle<T>(arr: T[], rng: Rng): T[] {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+export function pick<T>(arr: T[], rng: Rng): T {
+  return arr[Math.floor(rng() * arr.length)];
+}
+
+export interface Seat {
+  name: string;
+  isBot: boolean;
+}
+
+export function createGame(seats: Seat[], traitors: number, rng: Rng, finalSize?: number): Game {
+  const names = seats.map((s) => s.name);
+  if (names.length < MIN_PLAYERS || names.length > MAX_PLAYERS) throw new Error('numero giocatori non valido');
+  const t = Math.max(1, Math.min(traitors, Math.floor((names.length - 1) / 2)));
+  const roles: Role[] = shuffle(
+    names.map((_, i) => (i < t ? 'traditore' : 'fedele') as Role),
+    rng,
+  );
+  return {
+    players: names.map((name, id) => ({
+      id,
+      name,
+      role: roles[id],
+      alive: true,
+      fate: null,
+      item: null,
+      wasRecruited: false,
+      isBot: seats[id].isBot,
+    })),
+    pot: 0,
+    round: 1,
+    initialTraitors: t,
+    finalSize: finalSize ?? defaultFinalSize(names.length),
+    pendingRecruit: false,
+    usedMissions: [],
+    log: [],
+    suspicion: {},
+  };
+}
+
+export const alive = (g: Game) => g.players.filter((p) => p.alive);
+export const aliveTraitors = (g: Game) => alive(g).filter((p) => p.role === 'traditore');
+export const aliveFaithful = (g: Game) => alive(g).filter((p) => p.role === 'fedele');
+export const byId = (g: Game, id: number) => g.players[id];
+
+export type Winner = null | 'fedeli' | 'traditori';
+
+/** Vittoria anticipata: tutti i traditori fuori, o traditori in parità numerica coi fedeli. */
+export function checkWinner(g: Game): Winner {
+  const t = aliveTraitors(g).length;
+  const f = aliveFaithful(g).length;
+  if (t === 0) return 'fedeli';
+  if (t >= f) return 'traditori';
+  return null;
+}
+
+export function isFinal(g: Game): boolean {
+  return alive(g).length <= g.finalSize;
+}
+
+// ---------- Missione ----------
+
+export interface MissionResult {
+  golds: number;
+  sabotages: number;
+  delta: number;
+  success: boolean;
+  rewardTo: number | null;
+}
+
+export function resolveMission(g: Game, m: Mission, plays: Record<number, MissionPlay>, rng: Rng): MissionResult {
+  let golds = 0;
+  let sabotages = 0;
+  const contributors: number[] = [];
+  for (const p of alive(g)) {
+    let play = plays[p.id] ?? 'oro';
+    if (p.role === 'fedele') play = 'oro'; // i fedeli non possono sabotare
+    if (play === 'oro') {
+      golds++;
+      contributors.push(p.id);
+    } else sabotages++;
+  }
+  const delta = golds * m.gold - sabotages * m.sabotage;
+  g.pot = Math.max(0, g.pot + delta);
+  const success = sabotages <= m.maxSabotage;
+  let rewardTo: number | null = null;
+  if (success && contributors.length) {
+    // chi riceve il premio non lo sa nessun altro
+    const eligible = contributors.filter((id) => byId(g, id).item === null);
+    if (eligible.length) {
+      rewardTo = pick(eligible, rng);
+      byId(g, rewardTo).item = m.reward;
+    }
+  }
+  g.usedMissions.push(m.id);
+  g.log.push(`Missione "${m.name}": ${golds} oro, ${sabotages} sabotaggi (${delta >= 0 ? '+' : ''}${delta})`);
+  return { golds, sabotages, delta, success, rewardTo };
+}
+
+// ---------- Tavolo Rotondo ----------
+
+export interface Ballot {
+  voter: number;
+  target: number;
+  useDagger: boolean;
+  /** peso effettivo, calcolato da tallyVotes */
+  weight?: number;
+}
+
+export interface VoteResult {
+  tally: Map<number, number>;
+  leaders: number[];
+  order: Ballot[]; // ordine di rivelazione
+}
+
+export function tallyVotes(g: Game, ballots: Ballot[], rng: Rng): VoteResult {
+  const tally = new Map<number, number>();
+  for (const b of ballots) {
+    const voter = byId(g, b.voter);
+    let weight = 1;
+    if (b.useDagger && voter.item === 'pugnale') {
+      weight = 2;
+      voter.item = null; // il pugnale si consuma
+    }
+    b.weight = weight;
+    tally.set(b.target, (tally.get(b.target) ?? 0) + weight);
+  }
+  const max = Math.max(0, ...tally.values());
+  const leaders = [...tally.entries()].filter(([, v]) => v === max).map(([k]) => k);
+  return { tally, leaders, order: shuffle(ballots, rng) };
+}
+
+export function banish(g: Game, id: number): Player {
+  const p = byId(g, id);
+  p.alive = false;
+  p.fate = 'bandito';
+  if (p.role === 'traditore' && aliveTraitors(g).length > 0 && !isFinal(g)) g.pendingRecruit = true;
+  g.log.push(`${p.name} è stato bandito: era ${p.role === 'traditore' ? 'un Traditore' : 'un Fedele'}`);
+  return p;
+}
+
+// ---------- Notte ----------
+
+export type NightMode = 'omicidio' | 'reclutamento';
+
+export function nightMode(g: Game): NightMode {
+  // si recluta solo se c'è stato un traditore bandito e resta un margine di fedeli
+  if (g.pendingRecruit && aliveFaithful(g).length > aliveTraitors(g).length + 1) return 'reclutamento';
+  return 'omicidio';
+}
+
+/** Bersaglio scelto a maggioranza dai traditori; parità decisa a sorte. */
+export function traitorsTarget(picks: Record<number, number>, rng: Rng): number | null {
+  const count = new Map<number, number>();
+  for (const t of Object.values(picks)) count.set(t, (count.get(t) ?? 0) + 1);
+  if (!count.size) return null;
+  const max = Math.max(...count.values());
+  return pick(
+    [...count.entries()].filter(([, v]) => v === max).map(([k]) => k),
+    rng,
+  );
+}
+
+export interface MorningResult {
+  murdered: number | null;
+  shielded: boolean;
+  recruited: number | null;
+  refused: boolean;
+}
+
+export function resolveMurder(g: Game, target: number | null): MorningResult {
+  const res: MorningResult = { murdered: null, shielded: false, recruited: null, refused: false };
+  if (target === null) return res;
+  const p = byId(g, target);
+  if (!p.alive || p.role === 'traditore') return res;
+  if (p.item === 'scudo') {
+    p.item = null;
+    res.shielded = true;
+    g.log.push('Uno scudo ha salvato qualcuno durante la notte');
+    return res;
+  }
+  p.alive = false;
+  p.fate = 'assassinato';
+  res.murdered = p.id;
+  g.log.push(`${p.name} è stato assassinato nella notte`);
+  return res;
+}
+
+/** Reclutamento: chi accetta diventa traditore; chi rifiuta paga il prezzo (omicidio). */
+export function resolveRecruit(g: Game, target: number, accepted: boolean): MorningResult {
+  g.pendingRecruit = false;
+  const p = byId(g, target);
+  if (accepted) {
+    p.role = 'traditore';
+    p.wasRecruited = true;
+    g.log.push('Un nuovo Traditore si è unito alle ombre');
+    return { murdered: null, shielded: false, recruited: p.id, refused: false };
+  }
+  const r = resolveMurder(g, target);
+  return { ...r, refused: true };
+}
+
+/** Sussurri: chi è il più sospettato nella notte (anonimo). */
+export function topSuspects(suspicions: Record<number, number>): { ids: number[]; votes: number } {
+  const count = new Map<number, number>();
+  for (const s of Object.values(suspicions)) count.set(s, (count.get(s) ?? 0) + 1);
+  if (!count.size) return { ids: [], votes: 0 };
+  const max = Math.max(...count.values());
+  return { ids: [...count.entries()].filter(([, v]) => v === max).map(([k]) => k), votes: max };
+}
+
+// ---------- Finale ----------
+
+export interface FinalOutcome {
+  winner: 'fedeli' | 'traditori';
+  share: number;
+  winners: Player[];
+}
+
+export function finalOutcome(g: Game): FinalOutcome {
+  const t = aliveTraitors(g);
+  const winners = t.length ? t : aliveFaithful(g);
+  return {
+    winner: t.length ? 'traditori' : 'fedeli',
+    share: winners.length ? Math.floor(g.pot / winners.length) : 0,
+    winners,
+  };
+}
+
+export function nextMission(g: Game, all: Mission[], rng: Rng): Mission {
+  let pool = all.filter((m) => !g.usedMissions.includes(m.id));
+  if (!pool.length) {
+    g.usedMissions = [];
+    pool = all;
+  }
+  return pick(pool, rng);
+}
