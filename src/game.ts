@@ -1,7 +1,7 @@
 // Logica pura del gioco: nessun DOM qui dentro, così si può testare.
 
 export type Role = 'fedele' | 'traditore';
-export type Item = 'scudo' | 'pugnale';
+export type Item = 'scudo' | 'pugnale' | 'lanterna';
 export type MissionPlay = 'oro' | 'sabotaggio';
 
 export interface Player {
@@ -38,6 +38,50 @@ export interface Game {
   log: string[];
   /** sospetti dei bot: bot -> bersaglio -> punteggio */
   suspicion: Record<number, Record<number, number>>;
+  /** taccuino pubblico: tutto ciò che il tavolo ha visto */
+  history: RoundRecord[];
+  leaderCursor: number;
+  /** giocate dell'ultima missione (segrete: solo i bot ricordano la propria) */
+  lastPlays?: Record<number, MissionPlay>;
+}
+
+export interface RoundRecord {
+  round: number;
+  mission?: { name: string; leader: number; squad: number[]; golds: number; sabotages: number };
+  votes?: { voter: number; target: number; weight: number }[];
+  banished?: { id: number; role: Role };
+  murdered?: number;
+  shielded?: boolean;
+  recruited?: boolean;
+  whispers?: number[];
+}
+
+export function record(g: Game): RoundRecord {
+  let r = g.history.find((h) => h.round === g.round);
+  if (!r) {
+    r = { round: g.round };
+    g.history.push(r);
+  }
+  return r;
+}
+
+/** Dimensione della squadra di missione: circa metà del tavolo, almeno 3. */
+export function squadSize(g: Game): number {
+  const n = alive(g).length;
+  return Math.max(Math.min(3, n), Math.min(n - 1, Math.ceil(n / 2)));
+}
+
+/** Il capo missione ruota tra i vivi, in ordine di posto. */
+export function nextLeader(g: Game): Player {
+  const n = g.players.length;
+  for (let i = 0; i < n; i++) {
+    const p = g.players[(g.leaderCursor + i) % n];
+    if (p.alive) {
+      g.leaderCursor = (p.id + 1) % n;
+      return p;
+    }
+  }
+  return alive(g)[0];
 }
 
 export const MIN_PLAYERS = 4;
@@ -51,6 +95,11 @@ export function defaultTraitors(n: number): number {
 
 export function defaultFinalSize(n: number): number {
   return n <= 6 ? 3 : 4;
+}
+
+/** Lanterna: c'è almeno un traditore tra questi due? */
+export function lanternCheck(g: Game, a: number, b: number): boolean {
+  return byId(g, a).role === 'traditore' || byId(g, b).role === 'traditore';
 }
 
 export function shuffle<T>(arr: T[], rng: Rng): T[] {
@@ -98,6 +147,8 @@ export function createGame(seats: Seat[], traitors: number, rng: Rng, finalSize?
     usedMissions: [],
     log: [],
     suspicion: {},
+    history: [],
+    leaderCursor: Math.floor(rng() * names.length),
   };
 }
 
@@ -136,7 +187,8 @@ export function resolveMission(g: Game, m: Mission, plays: Record<number, Missio
   let sabotages = 0;
   const contributors: number[] = [];
   for (const p of alive(g)) {
-    let play = plays[p.id] ?? 'oro';
+    if (!(p.id in plays)) continue;
+    let play = plays[p.id];
     if (p.role === 'fedele') play = 'oro'; // i fedeli non possono sabotare
     if (play === 'oro') {
       golds++;
@@ -156,7 +208,9 @@ export function resolveMission(g: Game, m: Mission, plays: Record<number, Missio
     }
   }
   g.usedMissions.push(m.id);
-  g.log.push(`Missione "${m.name}": ${golds} oro, ${sabotages} sabotaggi (${delta >= 0 ? '+' : ''}${delta})`);
+  g.lastPlays = { ...plays };
+  record(g).mission = { name: m.name, leader: -1, squad: Object.keys(plays).map(Number), golds, sabotages };
+  g.log.push(`Missione "${m.name}" (squadra di ${golds + sabotages}): ${golds} oro, ${sabotages} sabotaggi (${delta >= 0 ? '+' : ''}${delta})`);
   return { golds, sabotages, delta, success, rewardTo };
 }
 
@@ -188,6 +242,8 @@ export function tallyVotes(g: Game, ballots: Ballot[], rng: Rng): VoteResult {
     b.weight = weight;
     tally.set(b.target, (tally.get(b.target) ?? 0) + weight);
   }
+  const r = record(g);
+  r.votes = [...(r.votes ?? []), ...ballots.map((b) => ({ voter: b.voter, target: b.target, weight: b.weight ?? 1 }))];
   const max = Math.max(0, ...tally.values());
   const leaders = [...tally.entries()].filter(([, v]) => v === max).map(([k]) => k);
   return { tally, leaders, order: shuffle(ballots, rng) };
@@ -197,6 +253,7 @@ export function banish(g: Game, id: number): Player {
   const p = byId(g, id);
   p.alive = false;
   p.fate = 'bandito';
+  record(g).banished = { id, role: p.role };
   if (p.role === 'traditore' && aliveTraitors(g).length > 0 && !isFinal(g)) g.pendingRecruit = true;
   g.log.push(`${p.name} è stato bandito: era ${p.role === 'traditore' ? 'un Traditore' : 'un Fedele'}`);
   return p;
@@ -239,12 +296,14 @@ export function resolveMurder(g: Game, target: number | null): MorningResult {
   if (p.item === 'scudo') {
     p.item = null;
     res.shielded = true;
+    record(g).shielded = true;
     g.log.push('Uno scudo ha salvato qualcuno durante la notte');
     return res;
   }
   p.alive = false;
   p.fate = 'assassinato';
   res.murdered = p.id;
+  record(g).murdered = p.id;
   g.log.push(`${p.name} è stato assassinato nella notte`);
   return res;
 }
@@ -256,6 +315,7 @@ export function resolveRecruit(g: Game, target: number, accepted: boolean): Morn
   if (accepted) {
     p.role = 'traditore';
     p.wasRecruited = true;
+    record(g).recruited = true;
     g.log.push('Un nuovo Traditore si è unito alle ombre');
     return { murdered: null, shielded: false, recruited: p.id, refused: false };
   }

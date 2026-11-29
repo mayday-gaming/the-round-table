@@ -4,6 +4,7 @@ import {
   Game, Player, Rng, MissionPlay, Ballot, alive, aliveFaithful, byId, pick, shuffle,
 } from './game';
 
+
 function sus(g: Game, bot: number): Record<number, number> {
   return (g.suspicion[bot] ??= {});
 }
@@ -31,12 +32,118 @@ function mostSuspect(g: Game, bot: Player, candidates: Player[], rng: Rng): Play
   return best;
 }
 
-export function botMissionPlay(g: Game, bot: Player, rng: Rng): MissionPlay {
+export function botMissionPlay(g: Game, bot: Player, rng: Rng, squad?: number[]): MissionPlay {
   if (bot.role !== 'traditore') return 'oro';
-  // vicino alla fine i traditori sabotano di più (il montepremi sarà loro)
+  // vicino alla fine i traditori sabotano meno (il montepremi sarà loro)
   const late = alive(g).length <= g.finalSize + 2;
-  return rng() < (late ? 0.15 : 0.35) ? 'sabotaggio' : 'oro';
+  // in squadra con altri traditori si dividono il rischio; in squadre piccole si espongono
+  const mates = squad ? squad.filter((id) => byId(g, id).role === 'traditore').length : 1;
+  const small = squad && squad.length <= 3 ? 0.7 : 1;
+  const base = late ? 0.2 : 0.5;
+  return rng() < (base * small) / Math.max(1, mates) ? 'sabotaggio' : 'oro';
 }
+
+/** Il capo missione bot sceglie la squadra. */
+export function botSquad(g: Game, leader: Player, size: number, rng: Rng): number[] {
+  const others = alive(g).filter((p) => p.id !== leader.id);
+  const squad = [leader.id];
+  if (leader.role === 'traditore') {
+    const mates = shuffle(others.filter((p) => p.role === 'traditore'), rng);
+    if (mates.length && rng() < 0.4) squad.push(mates[0].id);
+    for (const p of shuffle(others.filter((x) => x.role === 'fedele'), rng)) {
+      if (squad.length >= size) break;
+      squad.push(p.id);
+    }
+  } else {
+    const s = sus(g, leader.id);
+    const ranked = shuffle(others, rng).sort((a, b) => (s[a.id] ?? 0) - (s[b.id] ?? 0));
+    for (const p of ranked) {
+      if (squad.length >= size) break;
+      squad.push(p.id);
+    }
+  }
+  for (const p of shuffle(others, rng)) if (squad.length < size && !squad.includes(p.id)) squad.push(p.id);
+  return squad;
+}
+
+/** Dopo la missione: i sabotaggi pesano su chi era in squadra. */
+export function learnFromMission(g: Game, squad: number[], sabotages: number) {
+  for (const bot of bots(g)) {
+    if (bot.role !== 'fedele') continue;
+    const suspects = squad.filter((id) => id !== bot.id && byId(g, id).alive);
+    if (!suspects.length) continue;
+    for (const id of suspects) {
+      bump(g, bot.id, id, sabotages ? (1.6 * sabotages) / suspects.length : -0.25);
+    }
+  }
+}
+
+/** Lanterna dei bot: controlla i due più sospetti. */
+export function botLantern(g: Game, bot: Player, rng: Rng): [number, number] | null {
+  const others = alive(g).filter((p) => p.id !== bot.id);
+  if (others.length < 2 || bot.role !== 'fedele') return null;
+  const s = sus(g, bot.id);
+  const ranked = shuffle(others, rng).sort((a, b) => (s[b.id] ?? 0) - (s[a.id] ?? 0));
+  const a = ranked[0].id;
+  const b = ranked[1].id;
+  const hit = byId(g, a).role === 'traditore' || byId(g, b).role === 'traditore';
+  bump(g, bot.id, a, hit ? 1.3 : -2);
+  bump(g, bot.id, b, hit ? 1.3 : -2);
+  return [a, b];
+}
+
+// ---------- Interrogatorio ----------
+
+export type Question = 'sospetto' | 'missione' | 'fiducia';
+
+/** Prove pubbliche contro qualcuno, prese dal taccuino. */
+export function evidence(g: Game, target: number): string[] {
+  const out: string[] = [];
+  for (const r of g.history) {
+    if (r.mission && r.mission.sabotages && r.mission.squad.includes(target)) {
+      out.push(`era nella squadra di "${r.mission.name}", che è stata sabotata`);
+    }
+    if (r.banished && r.votes) {
+      const votedBanished = r.votes.some((v) => v.voter === target && v.target === r.banished!.id);
+      if (votedBanished && r.banished.role === 'fedele') out.push(`ha votato ${byId(g, r.banished.id).name}, che era Fedele`);
+      if (!votedBanished && r.banished.role === 'traditore') out.push(`non ha votato ${byId(g, r.banished.id).name}, che era un Traditore`);
+    }
+  }
+  return out;
+}
+
+export function botAnswer(g: Game, bot: Player, q: Question, rng: Rng): string {
+  const others = alive(g).filter((p) => p.id !== bot.id);
+  const mates = alive(g).filter((p) => p.role === 'traditore' && p.id !== bot.id);
+  if (q === 'sospetto') {
+    const t = byId(g, botSuspicionPick(g, bot, rng));
+    const ev = evidence(g, t.id);
+    let line = ev.length ? `Sospetto di ${t.name}: ${pick(ev, rng)}.` : `Sospetto di ${t.name}. Non ho prove, è una sensazione.`;
+    // il "tell": i traditori proteggono i compagni più spesso dei fedeli
+    if (bot.role === 'traditore' && mates.length && rng() < 0.35) {
+      line += ` Di ${pick(mates, rng).name}, invece, mi fido ciecamente.`;
+    } else if (bot.role === 'fedele' && rng() < 0.15) {
+      line += ` Di ${pick(others, rng).name}, invece, mi fido ciecamente.`;
+    }
+    return line;
+  }
+  if (q === 'missione') {
+    const last = [...g.history].reverse().find((r) => r.mission);
+    if (!last?.mission) return "Non c'è ancora stata nessuna missione.";
+    if (!last.mission.squad.includes(bot.id)) return "Non ero nella squadra. Chiedete a chi c'era.";
+    const sabotaged = g.lastPlays?.[bot.id] === 'sabotaggio';
+    if (sabotaged && rng() < 0.4) return pick(['Oro... ovviamente oro. Perché me lo chiedi?', 'Ho giocato oro. Credo. Sì, oro.', 'Che domanda è? Oro, chiaro.'], rng);
+    if (!sabotaged && rng() < 0.08) return 'Oro... perché mi guardate così?';
+    return pick(['Ho giocato Oro.', 'Oro, senza esitare.', "Oro. E vorrei sapere chi non l'ha fatto."], rng);
+  }
+  // fiducia
+  const last = [...g.history].reverse().find((r) => r.votes);
+  const myVote = last?.votes?.find((v) => v.voter === bot.id);
+  const vote = myVote ? ` L'ultima volta ho votato ${byId(g, myVote.target).name}.` : '';
+  if (bot.role === 'traditore' && rng() < 0.3) return `Io? Ma se ho dato oro in ogni missione!${vote} Guardate gli altri.`;
+  return pick(['Sono Fedele, lo giuro sul castello.', 'Controllate il taccuino: i fatti parlano per me.', 'Se mi bandite, domani mattina lo capirete.'], rng) + vote;
+}
+
 
 export function botSuspicionPick(g: Game, bot: Player, rng: Rng): number {
   const others = alive(g).filter((p) => p.id !== bot.id);
@@ -125,7 +232,7 @@ export function learnFromMurder(g: Game, victim: number) {
  * piccola probabilità di sentire puzza di bruciato vicino a un vero traditore
  * (e ogni tanto si sbaglia). Senza questo, i bot sarebbero ciechi.
  */
-export function botIntuition(g: Game, rng: Rng, strength = 0.42) {
+export function botIntuition(g: Game, rng: Rng, strength = 0.35) {
   const traitors = alive(g).filter((p) => p.role === 'traditore');
   for (const bot of bots(g)) {
     if (bot.role !== 'fedele' || !traitors.length) continue;

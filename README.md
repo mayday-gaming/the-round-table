@@ -9,10 +9,11 @@ Gioco di carte 2D da browser ispirato a *The Traitors*: Fedeli contro Traditori,
 ## Come si gioca
 
 1. Ognuno riceve in segreto una carta: **Fedele** o **Traditore**. I Traditori si conoscono.
-2. **Missione**: tutti giocano una carta coperta. L'Oro riempie il montepremi, il Sabotaggio (solo Traditori) lo svuota. Se riesce, uno **Scudo** o un **Pugnale** va in segreto a chi ha dato oro.
-3. **Tavolo Rotondo**: si discute a voce, poi si vota in segreto chi bandire. Il bandito rivela il ruolo. Il Pugnale fa valere doppio un voto.
-4. **Notte**: i Traditori uccidono un Fedele (lo Scudo lo salva) oppure, dopo aver perso un compagno, reclutano qualcuno con una lettera.
-5. **Fuoco finale**: quando restate in pochi, si vota se chiudere. Se tutti dicono basta e c'è ancora un Traditore, il montepremi è suo.
+2. **Missione**: un capo missione (a turno) sceglie una squadra di circa metà tavolo. Solo la squadra gioca carte coperte: l'Oro riempie il montepremi, il Sabotaggio (solo Traditori) lo svuota. Un sabotaggio significa che il colpevole è in squadra.
+3. **Premi segreti** a chi ha dato oro: **Scudo** (salva da un omicidio), **Pugnale** (voto doppio), **Lanterna** (di notte illumini due persone e scopri se tra loro c'è un Traditore).
+4. **Tavolo Rotondo**: "Cosa sappiamo", il 📜 **Taccuino** (squadre, voti, ruoli rivelati, prove contro ognuno) e l'**Interrogatorio** dei bot, che rispondono con le prove... e a volte si tradiscono. Poi si vota in segreto e il bandito rivela il ruolo.
+5. **Notte**: i Traditori uccidono un Fedele (lo Scudo lo salva) oppure, dopo aver perso un compagno, reclutano qualcuno con una lettera.
+6. **Fuoco finale**: quando restate in pochi, si vota se chiudere. Se tutti dicono basta e c'è ancora un Traditore, il montepremi è suo.
 
 ## Sviluppo
 

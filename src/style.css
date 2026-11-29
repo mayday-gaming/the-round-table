@@ -170,3 +170,32 @@ html, body {
 .result { display: flex; flex-direction: column; align-items: center; gap: 12px; }
 
 details.panel ol { padding-left: 20px; font-size: 0.9rem; color: var(--muted); }
+
+/* ---------- indagine ---------- */
+
+.nb-btn { right: auto; left: 10px; }
+.chip.pick { font: inherit; font-size: 0.9rem; color: #c9d6e0; cursor: pointer; padding: 8px 12px; }
+.chip.selected, .choice.selected { background: rgba(212, 175, 106, 0.3); border-color: var(--gold); color: var(--ink); }
+.chip.squad { border-color: var(--gold); color: var(--gold); font-size: 1rem; padding: 6px 14px; }
+.brief p { margin: 6px 0; line-height: 1.4; }
+.bubble.ask { background: rgba(60, 44, 20, 0.75); border-color: var(--gold-soft); border-radius: 14px 14px 4px 14px; align-self: flex-end; font-style: italic; }
+.panel .row { margin: 10px 0 6px; }
+
+.overlay {
+  position: fixed; inset: 0; z-index: 10; background: rgba(5, 3, 2, 0.8);
+  display: flex; justify-content: center; align-items: flex-start; overflow-y: auto;
+  padding: max(20px, env(safe-area-inset-top)) 14px 40px; animation: fade 0.3s ease;
+}
+.notebook {
+  width: 100%; max-width: 520px; background: linear-gradient(#efe2c4, #d9c59a); color: #2a2014;
+  border-radius: 12px; padding: 18px 18px 22px; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.7);
+  display: flex; flex-direction: column; gap: 10px;
+}
+.notebook h2 { font-family: var(--serif); margin: 0; color: #3a2a14; }
+.notebook .hint { color: #6a5638; text-align: left; }
+.nb-round { border-top: 1px solid rgba(58, 42, 20, 0.3); padding-top: 8px; }
+.nb-round h3 { font-family: var(--serif); font-size: 0.95rem; margin: 0 0 6px; color: #3a2a14; }
+.nb-round p { margin: 3px 0; font-size: 0.95rem; line-height: 1.35; }
+.nb-round .red { color: #9a1c1c; font-weight: 600; }
+.vote-line { padding-left: 10px; }
+.notebook .btn { align-self: center; margin-top: 8px; }

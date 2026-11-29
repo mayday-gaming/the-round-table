@@ -2,7 +2,7 @@
 
 export type CardKind =
   | 'retro' | 'fedele' | 'traditore' | 'scudo' | 'pugnale' | 'oro'
-  | 'sabotaggio' | 'missione' | 'voto' | 'lettera' | 'morte' | 'vuoto' | 'bot';
+  | 'sabotaggio' | 'missione' | 'voto' | 'lettera' | 'morte' | 'vuoto' | 'bot' | 'lanterna';
 
 export interface CardOpts {
   title?: string;
@@ -361,6 +361,40 @@ function emblemQuill(c: Ctx, cx: number, cy: number) {
   c.restore();
 }
 
+function emblemLantern(c: Ctx, cx: number, cy: number) {
+  const glow = c.createRadialGradient(cx, cy + 6, 4, cx, cy + 6, 80);
+  glow.addColorStop(0, 'rgba(255,214,120,0.85)');
+  glow.addColorStop(1, 'rgba(255,170,60,0)');
+  c.fillStyle = glow;
+  c.beginPath();
+  c.arc(cx, cy + 6, 80, 0, Math.PI * 2);
+  c.fill();
+  c.strokeStyle = GOLD;
+  c.lineWidth = 3;
+  c.beginPath();
+  c.arc(cx, cy - 46, 12, Math.PI, 0);
+  c.stroke();
+  c.fillStyle = '#3a2a14';
+  c.fillRect(cx - 26, cy - 40, 52, 8);
+  c.fillRect(cx - 26, cy + 42, 52, 8);
+  c.fillStyle = 'rgba(255,230,160,0.35)';
+  c.fillRect(cx - 22, cy - 32, 44, 74);
+  c.strokeStyle = '#3a2a14';
+  c.lineWidth = 3;
+  for (const x of [-22, 0, 22]) {
+    c.beginPath();
+    c.moveTo(cx + x, cy - 32);
+    c.lineTo(cx + x, cy + 42);
+    c.stroke();
+  }
+  c.fillStyle = '#fff3c4';
+  c.beginPath();
+  c.moveTo(cx, cy - 8);
+  c.bezierCurveTo(cx + 10, cy + 8, cx + 8, cy + 24, cx, cy + 26);
+  c.bezierCurveTo(cx - 8, cy + 24, cx - 10, cy + 8, cx, cy - 8);
+  c.fill();
+}
+
 function emblemBot(c: Ctx, cx: number, cy: number) {
   // maschera veneziana: i bot recitano una parte
   c.fillStyle = '#e8dcc0';
@@ -480,6 +514,13 @@ export function drawCard(canvas: HTMLCanvasElement, kind: CardKind, opts: CardOp
       emblemTable(c, cx, cy, 40, 'rgba(58,47,32,0.25)');
       title(c, opts.title ?? '', '#3a2f20');
       subtitle(c, opts.subtitle ?? '', '#4a3a24');
+      break;
+    case 'lanterna':
+      darkFace(c, '#2a2214', '#0e0b06');
+      border(c, GOLD);
+      emblemLantern(c, cx, cy);
+      title(c, opts.title ?? 'LANTERNA', GOLD);
+      subtitle(c, opts.subtitle ?? 'Illumina due persone', '#cbb8a0');
       break;
     case 'bot':
       darkFace(c, '#22303a', '#0c1218');

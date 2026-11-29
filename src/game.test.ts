@@ -1,11 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import {
-  createGame, alive, aliveTraitors, checkWinner, isFinal, resolveMission, tallyVotes, banish,
+  squadSize, nextLeader, createGame, alive, aliveTraitors, checkWinner, isFinal, resolveMission, tallyVotes, banish,
   nightMode, traitorsTarget, resolveMurder, resolveRecruit, finalOutcome, nextMission, MissionPlay,
 } from './game';
 import {
   botMissionPlay, botBallot, botMurderPick, botAcceptsRecruit, botEndVote, botSuspicionPick,
-  learnFromVote, learnFromWhispers, botIntuition,
+  learnFromVote, learnFromWhispers, botIntuition, botSquad, learnFromMission, botLantern,
 } from './bots';
 import { MISSIONS } from './data';
 
@@ -22,9 +22,11 @@ function simulate(n: number, seed: number) {
     if (w) return { g, w };
     if (!isFinal(g)) {
       const m = nextMission(g, MISSIONS, rng);
+      const squad = botSquad(g, nextLeader(g), squadSize(g), rng);
       const plays: Record<number, MissionPlay> = {};
-      for (const p of alive(g)) plays[p.id] = botMissionPlay(g, p, rng);
-      resolveMission(g, m, plays, rng);
+      for (const id of squad) plays[id] = botMissionPlay(g, g.players[id], rng, squad);
+      const r = resolveMission(g, m, plays, rng);
+      learnFromMission(g, squad, r.sabotages);
     }
     botIntuition(g, rng);
     const cands = alive(g).map((p) => p.id);
@@ -43,6 +45,7 @@ function simulate(n: number, seed: number) {
     const sus: Record<number, number> = {};
     for (const p of alive(g)) sus[p.id] = botSuspicionPick(g, p, rng);
     for (const t of aliveTraitors(g)) picks[t.id] = botMurderPick(g, t, rng);
+    for (const p of alive(g)) if (p.item === 'lanterna') { botLantern(g, p, rng); p.item = null; }
     const target = traitorsTarget(picks, rng);
     if (mode === 'reclutamento' && target !== null) resolveRecruit(g, target, botAcceptsRecruit(rng));
     else resolveMurder(g, target);
@@ -63,6 +66,7 @@ describe('Il Tavolo Rotondo', () => {
     const plays: Record<number, MissionPlay> = {};
     for (const p of g.players) plays[p.id] = 'sabotaggio';
     const r = resolveMission(g, MISSIONS[0], plays, seeded(2));
+    expect(g.history[0].mission?.squad).toHaveLength(5);
     expect(r.sabotages).toBe(1);
     expect(r.golds).toBe(4);
   });
@@ -86,6 +90,14 @@ describe('Il Tavolo Rotondo', () => {
     ], seeded(1));
     expect(r.leaders.sort()).toEqual([1, 3]);
     expect(g.players[0].item).toBeNull();
+  });
+
+  it('la squadra è circa metà del tavolo e il capo ruota', () => {
+    const g = createGame(Array.from({ length: 8 }, (_, i) => ({ name: `P${i}`, isBot: true })), 2, seeded(7));
+    expect(squadSize(g)).toBe(4);
+    const a = nextLeader(g).id;
+    const b = nextLeader(g).id;
+    expect(b).toBe((a + 1) % 8);
   });
 
   it('il reclutamento converte chi accetta', () => {

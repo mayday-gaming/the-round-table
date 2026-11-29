@@ -3,11 +3,12 @@ import {
   Game, Player, Seat, Ballot, MissionPlay, Mission, createGame, alive, aliveTraitors, byId,
   checkWinner, isFinal, resolveMission, tallyVotes, banish, nightMode, traitorsTarget,
   resolveMurder, resolveRecruit, topSuspects, finalOutcome, nextMission, defaultTraitors,
-  shuffle, pick, MIN_PLAYERS, MAX_PLAYERS, Winner,
+  shuffle, pick, MIN_PLAYERS, MAX_PLAYERS, Winner, squadSize, nextLeader, record, lanternCheck,
 } from './game';
 import {
   botMissionPlay, botSuspicionPick, botBallot, botMurderPick, botAcceptsRecruit, botEndVote,
-  learnFromVote, learnFromWhispers, learnFromMurder, botIntuition,
+  learnFromVote, learnFromWhispers, learnFromMurder, botIntuition, botSquad, learnFromMission,
+  botLantern, botAnswer, evidence, Question,
 } from './bots';
 import { MISSIONS, MURDER_LINES, SHIELD_LINES, WHISPER_LINE, BOT_NAMES, BOT_TALK } from './data';
 import { makeFlipCard, makeCard, CardKind } from './cards';
@@ -256,13 +257,59 @@ function rulesPanel() {
     h('summary', '', 'Come si gioca'),
     h('ol', '',
       h('li', '', 'Ognuno riceve in segreto una carta: Fedele o Traditore. I Traditori si conoscono tra loro.'),
-      h('li', '', 'Missione: tutti giocano una carta coperta. L\'Oro riempie il montepremi, il Sabotaggio (solo Traditori) lo svuota. Se la missione riesce, uno Scudo o un Pugnale va in segreto a chi ha dato oro.'),
-      h('li', '', 'Tavolo Rotondo: discutete a voce, poi votate in segreto chi bandire. Il bandito rivela il suo ruolo. Il Pugnale fa valere doppio un voto.'),
+      h('li', '', 'Missione: il capo missione (a turno) sceglie una squadra di circa metà tavolo. Solo la squadra gioca carte coperte: l\'Oro riempie il montepremi, il Sabotaggio (solo Traditori) lo svuota. Se c\'è un sabotaggio, il colpevole è per forza in squadra.'),
+      h('li', '', 'Premi segreti a chi ha dato oro: Scudo (salva da un omicidio), Pugnale (voto doppio), Lanterna (di notte illumini due persone e scopri se tra loro c\'è un Traditore).'),
+      h('li', '', 'Tavolo Rotondo: leggete "Cosa sappiamo" e il 📜 Taccuino (squadre, voti, ruoli rivelati), interrogate i bot (i Traditori a volte si tradiscono), poi votate in segreto. Il bandito rivela il suo ruolo.'),
       h('li', '', 'Notte: i Traditori uccidono un Fedele (lo Scudo lo salva). Se un Traditore è stato bandito, possono invece reclutare qualcuno con una lettera.'),
       h('li', '', 'Finale: quando restate in pochi, si vota se chiudere il gioco. Se tutti dicono basta e c\'è ancora un Traditore, il montepremi è suo.'),
     ),
   );
   return d;
+}
+
+// ---------- TACCUINO ----------
+
+const nm = (id: number) => byId(game, id).name;
+
+function openNotebook() {
+  if (!game) return;
+  const rounds = [...game.history].reverse().map((r) => {
+    const items: HTMLElement[] = [];
+    if (r.mission) {
+      items.push(h('p', '', h('b', '', `Missione ${r.mission.name}`), ` · capo ${r.mission.leader >= 0 ? nm(r.mission.leader) : '—'}`));
+      items.push(h('p', r.mission.sabotages ? 'red' : '', `Squadra: ${r.mission.squad.map(nm).join(', ')} → ${r.mission.golds} oro, ${r.mission.sabotages} ${r.mission.sabotages === 1 ? 'sabotaggio' : 'sabotaggi'}`));
+    }
+    if (r.votes?.length) {
+      const byTarget = new Map<number, string[]>();
+      for (const v of r.votes) byTarget.set(v.target, [...(byTarget.get(v.target) ?? []), nm(v.voter) + (v.weight > 1 ? ' 🗡' : '')]);
+      items.push(h('p', '', h('b', '', 'Voti')));
+      for (const [t, voters] of byTarget) items.push(h('p', 'vote-line', `${nm(t)} ← ${voters.join(', ')}`));
+    }
+    if (r.banished) items.push(h('p', r.banished.role === 'traditore' ? 'red' : '', `Bandito ${nm(r.banished.id)}: ${r.banished.role === 'traditore' ? 'TRADITORE' : 'Fedele'}`));
+    if (r.murdered !== undefined) items.push(h('p', '', `Assassinato nella notte: ${nm(r.murdered)}`));
+    if (r.shielded) items.push(h('p', '', 'Notte: uno scudo ha salvato qualcuno'));
+    if (r.recruited) items.push(h('p', 'red', 'Notte: una lettera è stata accettata'));
+    if (r.whispers?.length) items.push(h('p', 'hint', `Sussurri: ${r.whispers.map(nm).join(', ')}`));
+    return h('section', 'nb-round', h('h3', '', `Giorno ${r.round}`), ...items);
+  });
+  // riepilogo per persona: prove pubbliche
+  const people = alive(game).map((p) => {
+    const ev = evidence(game, p.id);
+    return h('p', '', h('b', '', p.name), ev.length ? `: ${ev.join('; ')}` : ': nessuna prova');
+  });
+  const close = button('Chiudi', 'btn small');
+  const overlay = h('div', 'overlay',
+    h('div', 'notebook',
+      h('h2', '', 'Il taccuino'),
+      h('p', 'hint', 'Tutto quello che il tavolo ha visto. Niente segreti qui.'),
+      h('section', 'nb-round', h('h3', '', 'Prove contro chi è ancora in gioco'), ...people),
+      ...(rounds.length ? rounds : [h('p', 'hint', 'Ancora niente da annotare.')]),
+      close,
+    ),
+  );
+  close.addEventListener('click', () => overlay.remove());
+  overlay.addEventListener('click', (e) => e.target === overlay && overlay.remove());
+  document.body.append(overlay);
 }
 
 // ---------- RUOLI ----------
@@ -303,10 +350,48 @@ async function revealRoles() {
 
 // ---------- MISSIONE ----------
 
+/** Il capo missione umano sceglie la squadra (scelta pubblica). */
+function pickSquad(leader: Player, size: number): Promise<number[]> {
+  return new Promise((resolve) => {
+    const chosen = new Set<number>([leader.id]);
+    const confirm = button('Conferma la squadra');
+    const count = h('p', 'hint');
+    const list = h('div', 'choices');
+    const upd = () => {
+      count.textContent = `${chosen.size} di ${size} scelti`;
+      confirm.disabled = chosen.size !== size;
+    };
+    for (const p of alive(game)) {
+      const b = button(p.id === leader.id ? `${p.name} (capo)` : p.name, 'choice');
+      if (chosen.has(p.id)) b.classList.add('selected');
+      b.addEventListener('click', () => {
+        if (p.id === leader.id) return;
+        if (chosen.has(p.id)) chosen.delete(p.id);
+        else if (chosen.size < size) chosen.add(p.id);
+        b.classList.toggle('selected', chosen.has(p.id));
+        upd();
+      });
+      list.append(b);
+    }
+    confirm.addEventListener('click', () => resolve([...chosen]));
+    render(
+      heading(leader.name, 'Scegli la squadra'),
+      h('p', 'hint', 'Ascolta il tavolo, poi scegli. Il taccuino (📜) ti ricorda chi era nelle squadre sabotate.'),
+      list,
+      count,
+      confirm,
+    );
+    upd();
+  });
+}
+
 async function missionPhase() {
   const m: Mission = nextMission(game, MISSIONS, rng);
   const card = makeFlipCard('missione', { title: m.name, subtitle: m.flavor });
-  const go = button('Accetta la missione');
+  const leader = nextLeader(game);
+  const size = squadSize(game);
+  const rewardName = { scudo: 'Scudo', pugnale: 'Pugnale', lanterna: 'Lanterna' }[m.reward];
+  const go = button(leader.isBot ? `Vediamo chi sceglie ${leader.name}` : `${leader.name}, scegli la squadra`);
   render(
     heading(`Giorno ${game.round}`, 'La missione'),
     potBadge(game),
@@ -314,9 +399,10 @@ async function missionPhase() {
     h('div', 'facts',
       h('span', '', `Oro: +${m.gold} €`),
       h('span', '', `Sabotaggio: −${m.sabotage} €`),
-      h('span', '', `Premio: ${m.reward === 'scudo' ? 'Scudo' : 'Pugnale'}`),
+      h('span', '', `Premio: ${rewardName}`),
       h('span', '', m.maxSabotage === 0 ? 'Fallisce con 1 sabotaggio' : `Fallisce con ${m.maxSabotage + 1} sabotaggi`),
     ),
+    h('p', 'story', `Capo missione: ${leader.name}. Sceglie ${size} persone (sé compreso). Solo loro giocheranno le carte: se c'è un sabotaggio, il colpevole è tra loro.`),
     go,
   );
   await sleep(300);
@@ -324,10 +410,28 @@ async function missionPhase() {
   sfxFlip();
   await clicked(go);
 
+  // scelta della squadra: è pubblica, si discute ad alta voce
+  let squad: number[];
+  if (leader.isBot) {
+    squad = botSquad(game, leader, size, rng);
+  } else {
+    squad = await pickSquad(leader, size);
+  }
+  const ok = button('Si parte');
+  render(
+    heading('La squadra', `scelta da ${leader.name}`),
+    h('div', 'alive-list', ...squad.map((id) => h('span', 'chip squad', byId(game, id).name))),
+    leader.isBot ? h('p', 'bubble', `${leader.name}: «${pick(['Di loro mi fido. Per ora.', 'Squadra piccola, occhi aperti.', 'Se qualcuno sabota, lo sapremo.'], rng)}»`) : null,
+    h('p', 'hint', 'Gli altri restano al castello e guardano.'),
+    ok,
+  );
+  await clicked(ok);
+
   const plays: Record<number, MissionPlay> = {};
-  for (const p of alive(game)) {
+  for (const id of squad) {
+    const p = byId(game, id);
     if (p.isBot) {
-      plays[p.id] = botMissionPlay(game, p, rng);
+      plays[p.id] = botMissionPlay(game, p, rng, squad);
       continue;
     }
     await passTo(p, 'Gioca la tua carta missione.');
@@ -340,6 +444,8 @@ async function missionPhase() {
   }
 
   const res = resolveMission(game, m, plays, rng);
+  record(game).mission!.leader = leader.id;
+  learnFromMission(game, squad, res.sabotages);
   // rivelazione delle carte, mescolate
   const deck: MissionPlay[] = shuffle([
     ...Array(res.golds).fill('oro'),
@@ -362,10 +468,10 @@ async function missionPhase() {
   result.append(
     h('p', `big ${res.sabotages ? 'red' : 'gold'}`, `${delta} €`),
     h('p', 'story', res.sabotages
-      ? `${res.sabotages} ${res.sabotages === 1 ? 'sabotaggio' : 'sabotaggi'}. Qualcuno tra voi non vuole che vinciate.`
-      : 'Nessun sabotaggio. O i Traditori si nascondono bene...'),
+      ? `${res.sabotages} ${res.sabotages === 1 ? 'sabotaggio' : 'sabotaggi'}. Il colpevole è tra: ${squad.map((id) => byId(game, id).name).join(', ')}.`
+      : `Nessun sabotaggio da ${squad.map((id) => byId(game, id).name).join(', ')}. Tutti puliti… o i Traditori aspettano.`),
     h('p', 'story', res.success && res.rewardTo !== null
-      ? `Missione riuscita: ${m.reward === 'scudo' ? 'uno Scudo' : 'un Pugnale'} è stato consegnato in segreto a chi ha dato oro.`
+      ? `Missione riuscita: ${{ scudo: 'uno Scudo', pugnale: 'un Pugnale', lanterna: 'una Lanterna' }[m.reward]} è stato consegnato in segreto a chi ha dato oro.`
       : res.success ? 'Missione riuscita, ma nessun premio da assegnare.' : 'Missione fallita: nessun premio stavolta.'),
     potBadge(game),
   );
@@ -378,24 +484,95 @@ async function missionPhase() {
 
 function botChatter(): string[] {
   const lines: string[] = [];
-  for (const b of shuffle(alive(game).filter((p) => p.isBot), rng).slice(0, 5)) {
+  for (const b of shuffle(alive(game).filter((p) => p.isBot), rng).slice(0, 4)) {
     const target = byId(game, botSuspicionPick(game, b, rng));
     const accused = Object.values(game.suspicion).reduce((s, m) => s + (m[b.id] ?? 0), 0);
-    const tpl = accused > 2 && rng() < 0.5 ? pick(BOT_TALK.defend, rng) : pick(BOT_TALK.accuse, rng);
-    lines.push(`${b.name}: «${tpl.replace('{t}', target.name)}»`);
+    const ev = evidence(game, target.id);
+    let line: string;
+    if (accused > 2 && rng() < 0.5) line = pick(BOT_TALK.defend, rng);
+    else if (ev.length && rng() < 0.75) line = `${target.name} ${pick(ev, rng)}. Io questo non lo dimentico.`;
+    else line = pick(BOT_TALK.accuse, rng).replace('{t}', target.name);
+    lines.push(`${b.name}: «${line}»`);
   }
   return lines;
+}
+
+/** Riassunto pubblico di ieri: le prove fresche da cui partire. */
+function dayBrief(): HTMLElement | null {
+  const facts: string[] = [];
+  const today = game.history.find((r) => r.round === game.round);
+  const yesterday = game.history.find((r) => r.round === game.round - 1);
+  if (today?.mission) {
+    const m = today.mission;
+    facts.push(m.sabotages
+      ? `Oggi ${m.sabotages} ${m.sabotages === 1 ? 'sabotaggio' : 'sabotaggi'} nella squadra di ${nm(m.leader)}: ${m.squad.map(nm).join(', ')}.`
+      : `La squadra di oggi (${m.squad.map(nm).join(', ')}) ha dato solo oro.`);
+  }
+  if (yesterday?.banished) facts.push(`Ieri è stato bandito ${nm(yesterday.banished.id)}: era ${yesterday.banished.role === 'traditore' ? 'un Traditore' : 'Fedele'}.`);
+  if (yesterday?.murdered !== undefined) facts.push(`Stanotte è stato ucciso ${nm(yesterday.murdered)}. Chi lo infastidiva?`);
+  if (!facts.length) return null;
+  return h('div', 'panel brief', h('h2', '', 'Cosa sappiamo'), ...facts.map((f) => h('p', '', f)));
+}
+
+const QUESTIONS: { q: Question; label: string }[] = [
+  { q: 'sospetto', label: 'Di chi sospetti?' },
+  { q: 'missione', label: 'Cosa hai giocato in missione?' },
+  { q: 'fiducia', label: 'Perché dovremmo fidarci di te?' },
+];
+
+/** Interrogatorio: il tavolo può fare domande ai bot (le risposte dei Traditori possono tradirli). */
+function interrogation(chat: HTMLElement): HTMLElement | null {
+  const bots = alive(game).filter((p) => p.isBot);
+  if (!bots.length) return null;
+  let left = Math.min(8, bots.length + 3);
+  const counter = h('p', 'hint');
+  const qs = h('div', 'row');
+  const who = h('div', 'alive-list');
+  let target: Player | null = null;
+  const upd = () => (counter.textContent = left ? `Domande rimaste: ${left}` : 'Basta domande: ora decidete.');
+  for (const b of bots) {
+    const chip = button(b.name, 'chip bot pick');
+    chip.addEventListener('click', () => {
+      target = b;
+      who.querySelectorAll('.pick').forEach((c) => c.classList.toggle('selected', c === chip));
+      qs.hidden = left <= 0;
+    });
+    who.append(chip);
+  }
+  for (const { q, label } of QUESTIONS) {
+    const qb = button(label, 'btn small ghost');
+    qb.addEventListener('click', () => {
+      if (!target || left <= 0) return;
+      left--;
+      upd();
+      chat.append(h('p', 'bubble ask', `Tavolo → ${target.name}: ${label}`));
+      const t = target;
+      setTimeout(() => {
+        chat.append(h('p', 'bubble', `${t.name}: «${botAnswer(game, t, q, rng)}»`));
+        sfxFlip();
+      }, 700 + rng() * 600);
+      if (left <= 0) qs.hidden = true;
+    });
+    qs.append(qb);
+  }
+  qs.hidden = true;
+  upd();
+  return h('div', 'panel', h('h2', '', 'Interrogatorio'), h('p', 'hint', 'Tocca un bot, poi fai una domanda. Agli amici chiedete a voce.'), who, qs, counter);
 }
 
 async function discussion() {
   const timer = h('div', 'timer');
   const chat = h('div', 'chat');
   const go = button('Si vota');
+  const nb = button('📜 Taccuino', 'btn small ghost');
+  nb.addEventListener('click', openNotebook);
   render(
     heading('Il Tavolo Rotondo', `${alive(game).length} ospiti al tavolo`),
     potBadge(game),
-    h('p', 'story', 'Parlate. Accusate. Difendetevi. Poi ognuno voterà in segreto chi bandire.'),
     discussionSeconds ? timer : null,
+    dayBrief(),
+    nb,
+    interrogation(chat),
     chat,
     h('div', 'alive-list', ...alive(game).map((p) => h('span', `chip ${p.isBot ? 'bot' : ''}`, p.name))),
     go,
@@ -555,6 +732,10 @@ async function nightPhase() {
   for (const p of alive(game)) {
     if (p.isBot) {
       suspicions[p.id] = botSuspicionPick(game, p, rng);
+      if (p.item === 'lanterna') {
+        botLantern(game, p, rng);
+        p.item = null;
+      }
       if (p.role === 'traditore') picks[p.id] = botMurderPick(game, p, rng);
       continue;
     }
@@ -563,10 +744,13 @@ async function nightPhase() {
     const s = choosePlayer(others, 'Di chi sospetti? (anonimo, domattina si saprà il più sussurrato)');
     const info = h('div', 'private-info');
     if (p.item === 'scudo') info.append(h('div', 'dagger', makeCard('scudo'), h('p', 'story', 'Hai uno Scudo: se stanotte ti colpiscono, sopravvivi.')));
+    if (p.item === 'lanterna') info.append(h('div', 'dagger', makeCard('lanterna'), h('p', 'story', 'Hai una Lanterna: tra poco potrai illuminare due persone.')));
     if (p.item === 'pugnale') info.append(h('div', 'dagger', makeCard('pugnale'), h('p', 'story', 'Hai un Pugnale: al prossimo Tavolo il tuo voto può valere doppio.')));
     render(heading(p.name, 'Notte'), info, s.el);
     suspicions[p.id] = await s.done;
     sfxFlip();
+
+    if (p.item === 'lanterna') await useLantern(p);
 
     if (p.role === 'traditore') {
       const mates = aliveTraitors(game).filter((t) => t.id !== p.id);
@@ -592,6 +776,30 @@ async function nightPhase() {
     morning = resolveMurder(game, target);
   }
   await morningPhase(morning, suspicions);
+}
+
+/** Lanterna: scegli due persone, scopri se tra loro c'è almeno un Traditore. */
+async function useLantern(p: Player) {
+  const others = alive(game).filter((x) => x.id !== p.id);
+  if (others.length < 2) return;
+  const first = choosePlayer(others, 'Illumina la prima persona:');
+  render(heading(p.name, 'La Lanterna'), makeCard('lanterna'), first.el);
+  const a = await first.done;
+  const second = choosePlayer(others.filter((x) => x.id !== a), `Prima: ${nm(a)}. Ora la seconda:`);
+  render(heading(p.name, 'La Lanterna'), makeCard('lanterna'), second.el);
+  const b = await second.done;
+  p.item = null;
+  const hit = lanternCheck(game, a, b);
+  sfxBell(hit);
+  render(
+    heading(p.name, 'La luce rivela…'),
+    makeCard(hit ? 'traditore' : 'fedele', { title: hit ? 'OMBRA' : 'LUCE', subtitle: `${nm(a)} e ${nm(b)}` }),
+    h('p', `story ${hit ? 'red' : ''}`, hit
+      ? `Tra ${nm(a)} e ${nm(b)} c'è almeno un Traditore. Non sai chi dei due.`
+      : `${nm(a)} e ${nm(b)} sono entrambi Fedeli.`),
+    h('p', 'hint', 'Questa informazione è solo tua. Usala bene, oppure bluffa.'),
+  );
+  await privateDone();
 }
 
 async function letterPhase(target: number) {
@@ -635,6 +843,7 @@ async function letterPhase(target: number) {
 async function morningPhase(m: ReturnType<typeof resolveMurder>, suspicions: Record<number, number>) {
   bg.setNight(false);
   const whispers = topSuspects(suspicions);
+  if (whispers.ids.length === 1) record(game).whispers = whispers.ids;
   learnFromWhispers(game, whispers.ids);
   if (m.murdered !== null) learnFromMurder(game, m.murdered);
 
@@ -743,7 +952,10 @@ async function endScreen(winner: Exclude<Winner, null>) {
 
 async function playOnce() {
   bg.setNight(false);
+  const nbBtn = document.getElementById('notebook')!;
+  nbBtn.hidden = true;
   game = await setup();
+  nbBtn.hidden = false;
   humans = game.players.filter((p) => !p.isBot);
   await revealRoles();
 
@@ -777,6 +989,7 @@ function setupChrome() {
     upd();
   });
   upd();
+  document.getElementById('notebook')!.addEventListener('click', openNotebook);
   // tieni lo schermo acceso mentre si passa il telefono
   const lock = async () => {
     try {
