@@ -124,6 +124,20 @@ describe('Il Tavolo Rotondo', () => {
     expect(b).toBe((a + 1) % 8);
   });
 
+  it('chi accusa e vota un traditore smascherato guadagna credibilità', async () => {
+    const { reputation, stars } = await import('./bots');
+    const g = createGame(Array.from({ length: 8 }, (_, i) => ({ name: `P${i}`, isBot: true })), 2, seeded(11));
+    const t = g.players.find((p) => p.role === 'traditore')!;
+    const f = g.players.find((p) => p.role === 'fedele')!;
+    const f2 = g.players.find((p) => p.role === 'fedele' && p.id !== f.id)!;
+    g.history.push({ round: 1, accusations: [{ by: f.id, target: t.id, reason: 'x' }] });
+    tallyVotes(g, [{ voter: f.id, target: t.id, useDagger: false }, { voter: f2.id, target: f.id, useDagger: false }], seeded(2));
+    banish(g, t.id);
+    expect(reputation(g, f.id).score).toBe(5);
+    expect(stars(g, f.id)).toBe('★');
+    expect(reputation(g, f2.id).score).toBe(0);
+  });
+
   it('il reclutamento converte chi accetta', () => {
     const g = createGame(Array.from({ length: 9 }, (_, i) => ({ name: `P${i}`, isBot: false })), 2, seeded(4));
     const t = g.players.find((p) => p.role === 'traditore')!;

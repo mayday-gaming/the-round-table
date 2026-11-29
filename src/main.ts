@@ -10,7 +10,7 @@ import {
   learnFromVote, learnFromWhispers, learnFromMurder, botIntuition, botSquad, learnFromMission,
   botLantern, botAnswer, evidence, Question, botQuality, learnFromMirror, learnFromLastWords,
   botLastWordsTarget, diaryTarget, botOpinion, reactToAccusation, botDefense, botPollVote, replyToBot,
-  HumanReply,
+  HumanReply, reputation, stars, credibilityWeight,
 } from './bots';
 import {
   MISSIONS, MURDER_LINES, SHIELD_LINES, WHISPER_LINE, BOT_NAMES, BOT_TALK, EVENTS, LAST_WORDS_BOT,
@@ -120,7 +120,8 @@ function choosePlayer(players: Player[], label: string): { el: HTMLElement; done
   const done = new Promise<number>((r) => (resolve = r));
   const list = h('div', 'choices');
   for (const p of players) {
-    const b = button(p.name, 'choice');
+    const st = game ? stars(game, p.id) : '';
+    const b = button(st ? `${p.name} ${st}` : p.name, 'choice');
     b.addEventListener('click', () => resolve(p.id), { once: true });
     list.append(b);
   }
@@ -320,6 +321,7 @@ function showRules() {
       h('li', '', 'Premi segreti a chi ha dato oro: Scudo (salva da un omicidio), Pugnale (voto doppio), Lanterna (di notte illumini due persone e scopri se tra loro c\'è un Traditore).'),
       h('li', '', 'Tavolo Rotondo: telefono al centro, tutto è pubblico. Parlate a voce e usate i pulsanti: 🔍 Interroga un bot (anche «cosa pensi di…?»), ☝ Accusa qualcuno con una prova del taccuino o d\'istinto, ✋ Sondaggio per alzata di mano. Se un bot vi accusa, rispondete: «Che prove hai?» smaschera le accuse senza fondamento. Poi si vota in segreto e il bandito rivela il ruolo.'),
       h('li', '', 'Notte: i Traditori uccidono un Fedele (lo Scudo lo salva). Se un Traditore è stato bandito, possono invece reclutare qualcuno con una lettera.'),
+      h('li', '', 'Credibilità: se voti, accusi o alzi la mano contro qualcuno che poi si rivela Traditore, la tua credibilità sale (★ da +3, ★★ da +6); se te la prendi con un Fedele, scende. Con le stelle le tue accuse pesano di più, i bot ti credono quando neghi e seguono i tuoi sondaggi. Attenzione: anche un Traditore può guadagnarsi le stelle sacrificando un compagno.'),
       h('li', '', 'Finale: quando restate in pochi, si vota se chiudere il gioco. Se tutti dicono basta e c\'è ancora un Traditore, il montepremi è suo.'),
       ),
       close,
@@ -374,6 +376,7 @@ function openNotebook() {
     h('div', 'notebook',
       h('h2', '', 'Il taccuino'),
       h('p', 'hint', 'Tutto quello che il tavolo ha visto. Niente segreti qui.'),
+      credibilitySection(),
       h('section', 'nb-round', h('h3', '', 'Prove contro chi è ancora in gioco'), ...people),
       ...(rounds.length ? rounds : [h('p', 'hint', 'Ancora niente da annotare.')]),
       close,
@@ -382,6 +385,24 @@ function openNotebook() {
   close.addEventListener('click', () => overlay.remove());
   overlay.addEventListener('click', (e) => e.target === overlay && overlay.remove());
   document.body.append(overlay);
+}
+
+function credibilitySection(): HTMLElement {
+  const all = alive(game).map((p) => ({ p, r: reputation(game, p.id) }));
+  const neutral = all.filter((x) => Math.abs(x.r.score) < 0.25).map((x) => x.p.name);
+  const rows = all
+    .filter((x) => Math.abs(x.r.score) >= 0.25)
+    .sort((a, b) => b.r.score - a.r.score)
+    .map(({ p, r }) => h('div', 'cred-row',
+      h('span', 'cred-name', `${p.name} ${stars(game, p.id)}`),
+      h('span', `cred-score ${r.score > 0 ? 'up' : r.score < 0 ? 'down' : ''}`, `${r.score > 0 ? '+' : ''}${Math.round(r.score * 10) / 10}`),
+      h('span', 'cred-why', [...r.plus.slice(0, 2), ...r.minus.slice(0, 1)].join(' · ') || '—'),
+    ));
+  return h('section', 'nb-round',
+    h('h3', '', 'Credibilità'),
+    h('p', 'hint', '★ da +3: le tue accuse pesano di più e i bot ti credono quando neghi. ★★ da +6: alibi di ferro, i bot seguono i tuoi sondaggi.'),
+    ...rows,
+    neutral.length ? h('p', 'hint', `Ancora a zero: ${neutral.join(', ')}`) : null);
 }
 
 // ---------- RUOLI ----------
@@ -710,6 +731,8 @@ function dayBrief(): HTMLElement | null {
   const facts: string[] = [];
   const today = game.history.find((r) => r.round === game.round);
   const yesterday = game.history.find((r) => r.round === game.round - 1);
+  const best = alive(game).map((p) => ({ p, r: reputation(game, p.id) })).sort((a, b) => b.r.score - a.r.score)[0];
+  if (best && best.r.score >= 3) facts.push(`Il più credibile: ${best.p.name} ${stars(game, best.p.id)} — ${best.r.plus[0]}.`);
   if (today?.event && today.event !== 'calma') facts.push(`Evento: ${EVENTS.find((e) => e.id === today.event)!.name}.`);
   if (today?.mirror) facts.push(`Lo Specchio: ${nm(today.mirror.id)} aveva giocato ${today.mirror.play === 'sabotaggio' ? 'SABOTAGGIO' : 'Oro'}.`);
   for (const lw of yesterday?.lastWords ?? []) facts.push(lw.kind === 'ucciso' ? `Il diario di ${nm(lw.by)} accusa ${nm(lw.target)}.` : `Le ultime parole di ${nm(lw.by)} accusano ${nm(lw.target)}.`);
@@ -774,7 +797,8 @@ function sheetPick(sh: Sheet, label: string, players: Player[]): Promise<Player 
   return new Promise((resolve) => {
     const list = h('div', 'choices');
     for (const p of players) {
-      const b = button(p.name, `choice ${p.isBot ? '' : 'human'}`);
+      const st = stars(game, p.id);
+      const b = button(st ? `${p.name} ${st}` : p.name, `choice ${p.isBot ? '' : 'human'}`);
       b.addEventListener('click', () => resolve(p), { once: true });
       list.append(b);
     }
@@ -891,6 +915,9 @@ async function doAccuse(t: TableState) {
   r.accusations = [...(r.accusations ?? []), { by: by.id, target: target.id, reason }];
   say(t.chat, bubble(by, reason ? `Accuso ${target.name}: ${reason}.` : `Accuso ${target.name}. Non ho prove, ma il mio istinto non sbaglia.`, 'accuse'));
   sfxHeart();
+  const w = credibilityWeight(game, by.id);
+  if (w > 1) say(t.chat, bubble(null, `${by.name} ${stars(game, by.id)} ha già smascherato Traditori: la sua accusa pesa di più.`, 'sys'));
+  else if (w < 1) say(t.chat, bubble(null, `${by.name} ha già accusato innocenti: il tavolo è scettico.`, 'sys'));
   reactToAccusation(game, by, target, !!reason);
   if (target.isBot) {
     await sleep(900);
@@ -940,7 +967,7 @@ async function doPoll(t: TableState) {
   t.counters();
   const no: number[] = hs.filter((p) => !yes.has(p.id)).map((p) => p.id);
   for (const b of alive(game).filter((p) => p.isBot && p.id !== target.id)) {
-    if (botPollVote(game, b, target, rng)) yes.add(b.id);
+    if (botPollVote(game, b, target, rng, by)) yes.add(b.id);
     else no.push(b.id);
   }
   const r = record(game);
@@ -1171,6 +1198,7 @@ async function roundTable(): Promise<Player> {
     }
   }
 
+  const repBefore = new Map(game.players.map((p) => [p.id, reputation(game, p.id).score]));
   const out = banish(game, leaders[0]);
   learnFromVote(game, allBallots, out);
   await lastWords(out, 'bandito');
@@ -1186,6 +1214,21 @@ async function roundTable(): Promise<Player> {
   await sleep(700);
   msg.append(h('p', `big ${out.role === 'traditore' ? 'red' : ''}`,
     out.role === 'traditore' ? 'Era un Traditore!' : 'Era un Fedele.'));
+  // chi ci aveva visto giusto guadagna credibilità, chi ha sbagliato la perde
+  const changes = alive(game)
+    .map((p) => ({ p, d: reputation(game, p.id).score - (repBefore.get(p.id) ?? 0) }))
+    .filter((x) => Math.abs(x.d) >= 0.5)
+    .sort((a, b) => b.d - a.d);
+  if (changes.length) {
+    await sleep(500);
+    msg.append(
+      h('p', 'hint', out.role === 'traditore' ? 'Ci avevano visto giusto: la loro credibilità sale.' : 'Hanno puntato il dito sulla persona sbagliata.'),
+      h('div', 'merit', ...changes.map(({ p, d }) => h('span', `chip ${d > 0 ? 'up' : 'down'}`,
+        `${p.name} ${d > 0 ? '+' : ''}${Math.round(d * 10) / 10}${stars(game, p.id) ? ' ' + stars(game, p.id) : ''}`))),
+    );
+    if (changes.some((c) => c.d > 0) && out.role === 'traditore') sfxCoin();
+    refit();
+  }
   const next = button('Continua');
   act(next);
   await clicked(next);

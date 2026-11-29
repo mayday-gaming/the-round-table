@@ -1,7 +1,7 @@
 // Cervello dei bot: usano solo informazioni pubbliche (più il proprio ruolo e,
 // se traditori, i compagni). Niente imbrogli.
 import {
-  Game, Player, Rng, MissionPlay, Ballot, alive, aliveFaithful, byId, pick, shuffle,
+  Game, Player, Rng, MissionPlay, Ballot, Role, alive, aliveFaithful, byId, pick, shuffle,
 } from './game';
 
 
@@ -23,7 +23,8 @@ function mostSuspect(g: Game, bot: Player, candidates: Player[], rng: Rng): Play
   let best = candidates[0];
   let bestScore = -Infinity;
   for (const c of shuffle(candidates, rng)) {
-    const score = (s[c.id] ?? 0) + rng() * 1.2; // un po' di rumore: i bot sbagliano
+    // la credibilità pubblica abbassa il sospetto: chi ha smascherato traditori è "pulito"... o furbo
+    const score = (s[c.id] ?? 0) - 0.4 * reputation(g, c.id).score + rng() * 1.2;
     if (score > bestScore) {
       bestScore = score;
       best = c;
@@ -153,6 +154,8 @@ export function botAnswer(g: Game, bot: Player, q: Question, rng: Rng): string {
   const last = [...g.history].reverse().find((r) => r.votes);
   const myVote = last?.votes?.find((v) => v.voter === bot.id);
   const vote = myVote ? ` L'ultima volta ho votato ${byId(g, myVote.target).name}.` : '';
+  const rep = reputation(g, bot.id);
+  if (rep.plus.length) return `Guardate i fatti: ${rep.plus[0]}. Chi altro può dire lo stesso?`;
   if (bot.role === 'traditore' && rng() < 0.3) return `Io? Ma se ho dato oro in ogni missione!${vote} Guardate gli altri.`;
   return pick(['Sono Fedele, lo giuro sul castello.', 'Controllate il taccuino: i fatti parlano per me.', 'Se mi bandite, domani mattina lo capirete.'], rng) + vote;
 }
@@ -335,8 +338,9 @@ export function reactToAccusation(g: Game, accuser: Player, target: Player, with
       continue;
     }
     if (bot.role !== 'fedele') continue;
-    bump(g, bot.id, target.id, withEvidence ? 0.7 : 0.25);
-    if (!withEvidence) bump(g, bot.id, accuser.id, 0.1);
+    const weight = credibilityWeight(g, accuser.id);
+    bump(g, bot.id, target.id, (withEvidence ? 0.7 : 0.25) * weight);
+    if (!withEvidence && weight <= 1) bump(g, bot.id, accuser.id, 0.1);
   }
 }
 
@@ -349,8 +353,9 @@ export function botDefense(g: Game, bot: Player, accuser: Player, rng: Rng): str
 }
 
 /** Alzata di mano: il bot è favorevole a bandire `target`? */
-export function botPollVote(g: Game, bot: Player, target: Player, rng: Rng): boolean {
+export function botPollVote(g: Game, bot: Player, target: Player, rng: Rng, proposer?: Player): boolean {
   if (bot.id === target.id) return false;
+  const follow = proposer ? (credibilityWeight(g, proposer.id) - 1) * 0.8 : 0;
   if (bot.role === 'traditore') {
     if (target.role === 'traditore') return rng() < 0.25; // difendere un compagno in pubblico è rischioso, ma succede
     return rng() < 0.75;
@@ -358,7 +363,7 @@ export function botPollVote(g: Game, bot: Player, target: Player, rng: Rng): boo
   const s = sus(g, bot.id);
   const others = alive(g).filter((p) => p.id !== bot.id);
   const avg = others.reduce((t, p) => t + (s[p.id] ?? 0), 0) / Math.max(1, others.length);
-  return (s[target.id] ?? 0) + (rng() - 0.5) * 1.2 > avg + 0.5;
+  return (s[target.id] ?? 0) + follow + (rng() - 0.5) * 1.2 > avg + 0.5;
 }
 
 export type HumanReply = 'prove' | 'sbagli' | 'ribalta';
@@ -381,9 +386,99 @@ export function replyToBot(g: Game, human: Player, bot: Player, kind: HumanReply
     return pick(['Prove… nessuna. È una sensazione.', 'Non ne ho. Ma non mi fido lo stesso.', 'Lo vedrete.'], rng);
   }
   if (kind === 'sbagli') {
+    const rep = reputation(g, human.id);
+    if (rep.score >= 3) {
+      // l'alibi conta: chi ha già smascherato un traditore viene creduto
+      for (const b of bots(g)) if (b.role === 'fedele') {
+        bump(g, b.id, human.id, -0.7);
+        if (b.id !== bot.id) bump(g, b.id, bot.id, 0.3);
+      }
+      return pick([`Hai ragione, ${human.name}: ${rep.plus[0]}. Ritiro tutto.`, `Va bene, il tuo passato parla per te. Per ora.`], rng);
+    }
     for (const b of bots(g)) if (b.role === 'fedele') bump(g, b.id, human.id, -0.1);
     return pick(['Vedremo chi si sbaglia.', 'Lo dicono tutti.', 'Forse. Ma tienilo a mente: ti guardo.'], rng);
   }
   reactToAccusation(g, human, bot, evidence(g, bot.id).length > 0);
   return botDefense(g, bot, human, rng);
+}
+
+// ---------- Credibilità ----------
+
+/** Ruolo noto a tutti: banditi (rivelati) e vittime (sempre Fedeli). */
+export function revealedRole(g: Game, id: number): Role | null {
+  for (const r of g.history) {
+    if (r.banished?.id === id) return r.banished.role;
+    if (r.murdered === id) return 'fedele';
+  }
+  return null;
+}
+
+export interface Reputation {
+  score: number;
+  plus: string[];
+  minus: string[];
+}
+
+const repCache = new WeakMap<Game, { key: string; map: Map<number, Reputation> }>();
+
+/**
+ * Credibilità pubblica: chi ha votato, accusato o messo alla mano un Traditore
+ * poi smascherato guadagna punti; chi se l'è presa con Fedeli ne perde.
+ * Anche un Traditore può guadagnarla, sacrificando un compagno.
+ */
+export function reputation(g: Game, id: number): Reputation {
+  const key = `${g.history.length}:${JSON.stringify(g.history[g.history.length - 1] ?? '')}`;
+  let c = repCache.get(g);
+  if (!c || c.key !== key) {
+    c = { key, map: new Map() };
+    repCache.set(g, c);
+  }
+  const hit = c.map.get(id);
+  if (hit) return hit;
+  const rep: Reputation = { score: 0, plus: [], minus: [] };
+  const add = (v: number, why: string) => {
+    rep.score += v;
+    (v > 0 ? rep.plus : rep.minus).push(why);
+  };
+  for (const r of g.history) {
+    if (r.banished && r.votes?.some((v) => v.voter === id && v.target === r.banished!.id)) {
+      const n = byId(g, r.banished.id).name;
+      if (r.banished.role === 'traditore') add(2, `ha votato ${n}, che era un Traditore`);
+      else add(-1, `ha votato ${n}, che era Fedele`);
+    }
+    for (const a of r.accusations ?? []) {
+      if (a.by !== id) continue;
+      const role = revealedRole(g, a.target);
+      const n = byId(g, a.target).name;
+      if (role === 'traditore') add(a.reason ? 3 : 2.5, `aveva accusato ${n} prima che si scoprisse Traditore`);
+      else if (role === 'fedele') add(-1.5, `aveva accusato ${n}, che era Fedele`);
+    }
+    for (const p of r.polls ?? []) {
+      const role = revealedRole(g, p.target);
+      const n = byId(g, p.target).name;
+      if (p.yes.includes(id)) {
+        if (role === 'traditore') add(1, `ha alzato la mano contro ${n} (Traditore)`);
+        else if (role === 'fedele') add(-0.5, `ha alzato la mano contro ${n} (Fedele)`);
+      } else if (p.no.includes(id) && role === 'traditore') add(-2, `ha difeso ${n} (Traditore) nel sondaggio`);
+    }
+    if (r.mission?.squad.includes(id)) {
+      if (r.mission.sabotages === 0) add(0.5, `era nella squadra pulita di "${r.mission.name}"`);
+      else add(-0.5, `era nella squadra sabotata di "${r.mission.name}"`);
+    }
+    if (r.mirror?.id === id && r.mirror.play === 'sabotaggio') add(-6, "lo Specchio l'ha visto sabotare");
+  }
+  rep.plus.sort((a, b) => b.length - a.length);
+  c.map.set(id, rep);
+  return rep;
+}
+
+export function stars(g: Game, id: number): string {
+  const s = reputation(g, id).score;
+  return s >= 6 ? '★★' : s >= 3 ? '★' : '';
+}
+
+/** Quanto pesano le accuse di qualcuno, in base alla sua credibilità. */
+export function credibilityWeight(g: Game, id: number): number {
+  const s = reputation(g, id).score;
+  return s >= 6 ? 2 : s >= 3 ? 1.6 : s <= -2 ? 0.6 : 1;
 }
