@@ -3,14 +3,18 @@ import {
   Game, Player, Seat, Ballot, MissionPlay, Mission, createGame, alive, aliveTraitors, byId,
   checkWinner, isFinal, resolveMission, tallyVotes, banish, nightMode, traitorsTarget,
   resolveMurder, resolveRecruit, topSuspects, finalOutcome, nextMission, defaultTraitors,
-  shuffle, pick, MIN_PLAYERS, MAX_PLAYERS, Winner, MorningResult, squadSize, nextLeader, record, lanternCheck,
+  shuffle, pick, MIN_PLAYERS, MAX_PLAYERS, Winner, MorningResult, squadSize, nextLeader, record, lanternCheck, drawEvent, mirrorReveal, giveWitness, addLastWords,
 } from './game';
 import {
   botMissionPlay, botSuspicionPick, botBallot, botMurderPick, botAcceptsRecruit, botEndVote,
   learnFromVote, learnFromWhispers, learnFromMurder, botIntuition, botSquad, learnFromMission,
-  botLantern, botAnswer, evidence, Question,
+  botLantern, botAnswer, evidence, Question, botQuality, learnFromMirror, learnFromLastWords,
+  botLastWordsTarget, diaryTarget,
 } from './bots';
-import { MISSIONS, MURDER_LINES, SHIELD_LINES, WHISPER_LINE, BOT_NAMES, BOT_TALK } from './data';
+import {
+  MISSIONS, MURDER_LINES, SHIELD_LINES, WHISPER_LINE, BOT_NAMES, BOT_TALK, EVENTS, LAST_WORDS_BOT,
+  DIARY_LINES, BOT_REPLY, VOTE_REACTIONS,
+} from './data';
 import { makeFlipCard, makeCard, CardKind } from './cards';
 import { startBackground } from './bg';
 import { startDrone, sfxFlip, sfxBell, sfxHeart, sfxCoin, setMuted, isMuted } from './audio';
@@ -332,6 +336,8 @@ function openNotebook() {
   if (!game) return;
   const rounds = [...game.history].reverse().map((r) => {
     const items: HTMLElement[] = [];
+    if (r.event && r.event !== 'calma') items.push(h('p', 'hint', `Evento: ${EVENTS.find((e) => e.id === r.event)?.name ?? r.event}`));
+    if (r.mirror) items.push(h('p', r.mirror.play === 'sabotaggio' ? 'red' : '', `Specchio: ${nm(r.mirror.id)} aveva giocato ${r.mirror.play === 'sabotaggio' ? 'SABOTAGGIO' : 'Oro'}`));
     if (r.mission) {
       items.push(h('p', '', h('b', '', `Missione ${r.mission.name}`), ` · capo ${r.mission.leader >= 0 ? nm(r.mission.leader) : '—'}`));
       items.push(h('p', r.mission.sabotages ? 'red' : '', `Squadra: ${r.mission.squad.map(nm).join(', ')} → ${r.mission.golds} oro, ${r.mission.sabotages} ${r.mission.sabotages === 1 ? 'sabotaggio' : 'sabotaggi'}`));
@@ -346,6 +352,11 @@ function openNotebook() {
     if (r.murdered !== undefined) items.push(h('p', '', `Assassinato nella notte: ${nm(r.murdered)}`));
     if (r.shielded) items.push(h('p', '', 'Notte: uno scudo ha salvato qualcuno'));
     if (r.recruited) items.push(h('p', 'red', 'Notte: una lettera è stata accettata'));
+    for (const lw of r.lastWords ?? []) {
+      const role = byId(game, lw.by).role;
+      const known = lw.kind === 'ucciso' || !byId(game, lw.by).alive;
+      items.push(h('p', '', `${lw.kind === 'ucciso' ? 'Diario di' : 'Ultime parole di'} ${nm(lw.by)}${known ? ` (${role === 'traditore' ? 'Traditore' : 'Fedele'})` : ''}: accusa ${nm(lw.target)}`));
+    }
     if (r.whispers?.length) items.push(h('p', 'hint', `Sussurri: ${r.whispers.map(nm).join(', ')}`));
     return h('section', 'nb-round', h('h3', '', `Giorno ${r.round}`), ...items);
   });
@@ -405,6 +416,44 @@ async function revealRoles() {
   }
 }
 
+// ---------- EVENTO DEL GIORNO ----------
+
+async function eventPhase() {
+  const id = drawEvent(game, rng, EVENTS.map((e) => e.id));
+  game.event = id;
+  record(game).event = id;
+  const ev = EVENTS.find((e) => e.id === id)!;
+  if (id === 'calma') return; // il primo giorno non serve una schermata in più
+  const card = makeFlipCard('evento', { title: ev.name.toUpperCase(), subtitle: '' });
+  const extra = h('div', 'result');
+  const go = button(id === 'banchetto' ? 'A tavola!' : 'Alla missione');
+  const cards = h('div', 'card-row', card.el);
+  if (id === 'specchio') cards.classList.add('pair');
+  render(heading(`Giorno ${game.round}`, 'L\'evento del castello'), cards, h('p', 'story', ev.text), extra, go);
+  await sleep(350);
+  card.flip();
+  sfxBell(id === 'luna' || id === 'nebbia');
+
+  if (id === 'testimone') giveWitness(game, rng);
+  if (id === 'specchio') {
+    const mr = mirrorReveal(game, rng);
+    if (mr) {
+      learnFromMirror(game, mr.id, mr.play);
+      await sleep(900);
+      const f = makeFlipCard(mr.play, { subtitle: `giocata da ${nm(mr.id)}` });
+      cards.append(f.el);
+      extra.append(h('p', `big ${mr.play === 'sabotaggio' ? 'red' : 'gold'}`,
+        mr.play === 'sabotaggio' ? `${nm(mr.id)} ha SABOTATO!` : `${nm(mr.id)} ha giocato Oro.`));
+      await sleep(400);
+      f.flip();
+      if (mr.play === 'sabotaggio') sfxBell(true);
+      else sfxCoin();
+      refit();
+    }
+  }
+  await clicked(go);
+}
+
 // ---------- MISSIONE ----------
 
 /** Il capo missione umano sceglie la squadra (scelta pubblica). */
@@ -443,12 +492,14 @@ function pickSquad(leader: Player, size: number): Promise<number[]> {
 }
 
 async function missionPhase() {
-  const m: Mission = nextMission(game, MISSIONS, rng);
+  let m: Mission = nextMission(game, MISSIONS, rng);
+  if (game.event === 'tempesta') m = { ...m, name: `${m.name} (tempesta)`, gold: m.gold * 2, sabotage: m.sabotage * 2 };
+  const fog = game.event === 'nebbia';
   const card = makeFlipCard('missione', { title: m.name, subtitle: m.flavor });
   const leader = nextLeader(game);
   const size = squadSize(game);
   const rewardName = { scudo: 'Scudo', pugnale: 'Pugnale', lanterna: 'Lanterna' }[m.reward];
-  const go = button(leader.isBot ? `Vediamo chi sceglie ${leader.name}` : `${leader.name}, scegli la squadra`);
+  const go = button(fog ? 'La nebbia sceglie la squadra' : leader.isBot ? `Vediamo chi sceglie ${leader.name}` : `${leader.name}, scegli la squadra`);
   render(
     heading(`Giorno ${game.round}`, 'La missione'),
     potBadge(game),
@@ -469,14 +520,16 @@ async function missionPhase() {
 
   // scelta della squadra: è pubblica, si discute ad alta voce
   let squad: number[];
-  if (leader.isBot) {
+  if (fog) {
+    squad = shuffle(alive(game).map((p) => p.id), rng).slice(0, size);
+  } else if (leader.isBot) {
     squad = botSquad(game, leader, size, rng);
   } else {
     squad = await pickSquad(leader, size);
   }
   const ok = button('Si parte');
   render(
-    heading('La squadra', `scelta da ${leader.name}`),
+    heading('La squadra', fog ? 'scelta dalla nebbia' : `scelta da ${leader.name}`),
     h('div', 'alive-list', ...squad.map((id) => h('span', 'chip squad', byId(game, id).name))),
     leader.isBot ? h('p', 'bubble', `${leader.name}: «${pick(['Di loro mi fido. Per ora.', 'Squadra piccola, occhi aperti.', 'Se qualcuno sabota, lo sapremo.'], rng)}»`) : null,
     h('p', 'hint', 'Gli altri restano al castello e guardano.'),
@@ -485,10 +538,12 @@ async function missionPhase() {
   await clicked(ok);
 
   const plays: Record<number, MissionPlay> = {};
+  const quality: Record<number, number> = {};
   for (const id of squad) {
     const p = byId(game, id);
     if (p.isBot) {
       plays[p.id] = botMissionPlay(game, p, rng, squad);
+      quality[p.id] = botQuality(p, rng);
       continue;
     }
     await passTo(p, 'Gioca la tua carta missione.');
@@ -498,9 +553,10 @@ async function missionPhase() {
     ]);
     render(heading(p.name, m.name), h('p', 'hint', 'Scegli una carta. Nessuno saprà cosa hai giocato.'), choice.el);
     plays[p.id] = await choice.done;
+    if (plays[p.id] === 'oro') quality[p.id] = await timingGame(p, m);
   }
 
-  const res = resolveMission(game, m, plays, rng);
+  const res = resolveMission(game, m, plays, rng, quality);
   record(game).mission!.leader = leader.id;
   learnFromMission(game, squad, res.sabotages);
   // rivelazione delle carte, mescolate
@@ -522,8 +578,12 @@ async function missionPhase() {
   }
   await sleep(400);
   const delta = res.delta >= 0 ? `+${res.delta.toLocaleString('it-IT')}` : res.delta.toLocaleString('it-IT');
+  const maxGold = res.golds * m.gold;
+  const gotGold = res.delta + res.sabotages * m.sabotage;
+  const pct = maxGold ? Math.round((gotGold / maxGold) * 100) : 0;
   result.append(
     h('p', `big ${res.sabotages ? 'red' : 'gold'}`, `${delta} €`),
+    ...(res.golds ? [h('p', `hint ${pct < 60 ? 'red' : ''}`, `Oro raccolto: ${pct}% del possibile${pct < 60 ? ' — mani tremanti… o qualcuno ha sbagliato apposta?' : ''}`)] : []),
     h('p', 'story', res.sabotages
       ? `${res.sabotages} ${res.sabotages === 1 ? 'sabotaggio' : 'sabotaggi'}. Il colpevole è tra: ${squad.map((id) => byId(game, id).name).join(', ')}.`
       : `Nessun sabotaggio da ${squad.map((id) => byId(game, id).name).join(', ')}. Tutti puliti… o i Traditori aspettano.`),
@@ -537,19 +597,102 @@ async function missionPhase() {
   await clicked(next);
 }
 
+/**
+ * Minigioco della missione: ferma la lancetta nella zona d'oro.
+ * Più sei preciso, più oro porti. Un Traditore può sbagliare apposta.
+ */
+function timingGame(p: Player, m: Mission): Promise<number> {
+  return new Promise((resolve) => {
+    const track = h('div', 'tg-track');
+    const zone = h('div', 'tg-zone');
+    const sweet = h('div', 'tg-sweet');
+    const needle = h('div', 'tg-needle');
+    track.append(zone, sweet, needle);
+    const verdict = h('p', 'big', '');
+    const stop = button('FERMA!');
+    const roleHint = p.role === 'traditore'
+      ? h('p', 'hint red', 'Sei un Traditore: puoi anche sbagliare apposta. Nessuno vedrà chi.')
+      : h('p', 'hint', 'Più vicino al centro, più oro porti al montepremi.');
+    render(heading(p.name, m.name), h('p', 'story', 'Ferma la lancetta nella zona d\'oro.'), track, verdict, roleHint, stop);
+    // velocità diversa ogni volta, accelera mentre aspetti
+    let pos = rng();
+    let dir = rng() < 0.5 ? 1 : -1;
+    let speed = 0.55 + rng() * 0.35;
+    let last = performance.now();
+    let running = true;
+    const frame = (now: number) => {
+      if (!running) return;
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      speed += dt * 0.08;
+      pos += dir * speed * dt;
+      if (pos > 1) { pos = 2 - pos; dir = -1; }
+      if (pos < 0) { pos = -pos; dir = 1; }
+      needle.style.left = `${pos * 100}%`;
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+    const finish = async () => {
+      if (!running) return;
+      running = false;
+      const off = Math.abs(pos - 0.5);
+      const q = off < 0.05 ? 1 : off < 0.15 ? 0.75 : off < 0.28 ? 0.45 : 0.15;
+      const label = q === 1 ? 'Perfetto!' : q >= 0.75 ? 'Ottimo' : q >= 0.45 ? 'Così così' : 'Mancato…';
+      verdict.textContent = `${label} ${Math.round(q * 100)}%`;
+      verdict.className = `big ${q >= 0.75 ? 'gold' : q < 0.45 ? 'red' : ''}`;
+      if (q >= 0.75) sfxCoin();
+      else sfxHeart();
+      stop.disabled = true;
+      await sleep(1100);
+      resolve(q);
+    };
+    stop.addEventListener('click', finish);
+    track.addEventListener('pointerdown', finish);
+  });
+}
+
 // ---------- TAVOLO ROTONDO ----------
 
+/**
+ * Una discussione viva: i bot si accusano, gli accusati rispondono, a volte
+ * qualcuno si unisce all'accusa. Usano le prove del taccuino.
+ */
 function botChatter(): string[] {
+  const bots = alive(game).filter((p) => p.isBot);
+  if (!bots.length) return [];
   const lines: string[] = [];
-  for (const b of shuffle(alive(game).filter((p) => p.isBot), rng).slice(0, 4)) {
+  let lastAccuser: Player | null = null;
+  let lastTarget: Player | null = null;
+  const n = Math.min(10, 3 + bots.length);
+  for (let i = 0; i < n; i++) {
+    // l'accusato (se bot) risponde
+    if (lastTarget?.isBot && lastAccuser && rng() < 0.6) {
+      const reply = pick(BOT_REPLY, rng).replace('{a}', lastAccuser.name);
+      lines.push(`${lastTarget.name}: «${reply}»`);
+      const prev: Player = lastTarget;
+      lastTarget = lastAccuser;
+      lastAccuser = prev;
+      continue;
+    }
+    // qualcuno si accoda all'accusa
+    if (lastTarget && rng() < 0.25) {
+      const joiner = pick(bots.filter((b) => b.id !== lastTarget!.id && b.id !== lastAccuser?.id), rng);
+      if (joiner) {
+        lines.push(`${joiner.name}: «${pick(['Concordo su ' + lastTarget.name + '.', 'Anch\'io ho dubbi su ' + lastTarget.name + '.', 'Non è la prima volta che ' + lastTarget.name + ' sembra nervoso.'], rng)}»`);
+        continue;
+      }
+    }
+    const b = pick(bots, rng);
     const target = byId(game, botSuspicionPick(game, b, rng));
     const accused = Object.values(game.suspicion).reduce((s, m) => s + (m[b.id] ?? 0), 0);
     const ev = evidence(game, target.id);
     let line: string;
-    if (accused > 2 && rng() < 0.5) line = pick(BOT_TALK.defend, rng);
-    else if (ev.length && rng() < 0.75) line = `${target.name} ${pick(ev, rng)}. Io questo non lo dimentico.`;
+    if (accused > 2 && rng() < 0.35) line = pick(BOT_TALK.defend, rng);
+    else if (ev.length && rng() < 0.7) line = `${target.name} ${pick(ev, rng)}. Io questo non lo dimentico.`;
     else line = pick(BOT_TALK.accuse, rng).replace('{t}', target.name);
     lines.push(`${b.name}: «${line}»`);
+    lastAccuser = b;
+    lastTarget = target;
   }
   return lines;
 }
@@ -559,6 +702,9 @@ function dayBrief(): HTMLElement | null {
   const facts: string[] = [];
   const today = game.history.find((r) => r.round === game.round);
   const yesterday = game.history.find((r) => r.round === game.round - 1);
+  if (today?.event && today.event !== 'calma') facts.push(`Evento: ${EVENTS.find((e) => e.id === today.event)!.name}.`);
+  if (today?.mirror) facts.push(`Lo Specchio: ${nm(today.mirror.id)} aveva giocato ${today.mirror.play === 'sabotaggio' ? 'SABOTAGGIO' : 'Oro'}.`);
+  for (const lw of yesterday?.lastWords ?? []) facts.push(lw.kind === 'ucciso' ? `Il diario di ${nm(lw.by)} accusa ${nm(lw.target)}.` : `Le ultime parole di ${nm(lw.by)} accusano ${nm(lw.target)}.`);
   if (today?.mission) {
     const m = today.mission;
     facts.push(m.sabotages
@@ -586,7 +732,7 @@ function say(chat: HTMLElement, el: HTMLElement) {
 function interrogation(chat: HTMLElement): HTMLElement | null {
   const bots = alive(game).filter((p) => p.isBot);
   if (!bots.length) return null;
-  let left = Math.min(8, bots.length + 3);
+  let left = Math.min(8, bots.length + 3) + (game.event === 'banchetto' ? 4 : 0);
   const counter = h('span', 'hint');
   const qs = h('div', 'q-row');
   const who = h('div', 'chip-scroll');
@@ -653,7 +799,7 @@ async function discussion() {
   void tick();
   void (async () => {
     for (const line of botChatter()) {
-      await sleep(1800 + rng() * 1800);
+      await sleep(2200 + rng() * 2600);
       if (stop) return;
       say(chat, h('p', 'bubble', line));
     }
@@ -664,9 +810,14 @@ async function discussion() {
 
 async function collectVotes(candidates: number[], voters: Player[], title: string): Promise<Ballot[]> {
   const ballots: Ballot[] = [];
-  for (const v of voters) {
+  const chain = game.event === 'catena';
+  const sofar = new Map<number, number>();
+  const order = chain ? shuffle(voters, rng) : voters;
+  for (const v of order) {
     if (v.isBot) {
-      ballots.push(botBallot(game, v, candidates, rng));
+      const b = botBallot(game, v, candidates, rng, chain ? sofar : undefined);
+      ballots.push(b);
+      sofar.set(b.target, (sofar.get(b.target) ?? 0) + 1);
       continue;
     }
     await passTo(v, 'Vota chi bandire.');
@@ -682,9 +833,15 @@ async function collectVotes(candidates: number[], voters: Player[], title: strin
       extras.push(h('div', 'dagger', makeCard('pugnale'), t));
     }
     const ch = choosePlayer(candidates.filter((id) => id !== v.id).map((id) => byId(game, id)), 'Scrivi un nome sulla lavagnetta:');
-    render(heading(v.name, title), ...extras, ch.el);
+    const chainInfo = chain && ballots.length
+      ? h('div', 'panel brief', h('p', '', h('b', '', 'Voto a catena — finora: ')),
+        h('p', '', [...sofar.entries()].sort((a, b) => b[1] - a[1]).map(([t, n]) => `${nm(t)} ${n}`).join(' · ')),
+        h('p', 'hint', ballots.map((b) => `${nm(b.voter)} → ${nm(b.target)}`).join(', ')))
+      : null;
+    render(heading(v.name, title), chainInfo, ...extras, ch.el);
     const target = await ch.done;
     ballots.push({ voter: v.id, target, useDagger });
+    sofar.set(target, (sofar.get(target) ?? 0) + 1);
     sfxFlip();
   }
   return ballots;
@@ -737,6 +894,11 @@ async function revealVotes(ballots: Ballot[]): Promise<number[]> {
     f.flip();
     sfxHeart();
     drawTally(b.target);
+    const tgt = byId(game, b.target);
+    if (tgt.isBot && rng() < 0.4) {
+      const r = h('p', 'bubble react', `${tgt.name}: «${pick(VOTE_REACTIONS, rng)}»`);
+      slot.append(r);
+    }
     await sleep(1000);
   }
   drawTally();
@@ -783,6 +945,7 @@ async function roundTable(): Promise<Player> {
 
   const out = banish(game, leaders[0]);
   learnFromVote(game, allBallots, out);
+  await lastWords(out, 'bandito');
   const card = makeFlipCard(out.role, { subtitle: out.role === 'traditore' ? 'Bandito dal castello' : 'Bandito per errore' });
   const tap = h('p', 'hint', out.isBot ? '' : `${out.name}, tocca la carta e rivela chi sei.`);
   const msg = h('div', 'result');
@@ -801,6 +964,49 @@ async function roundTable(): Promise<Player> {
   return out;
 }
 
+/**
+ * Ultime parole: chi esce (bandito o ucciso) lascia un nome al tavolo.
+ * Il ruolo del bandito si scopre subito dopo: così si capisce quanto fidarsi.
+ */
+async function lastWords(who: Player, kind: 'bandito' | 'ucciso') {
+  let target: number | null;
+  let line: string;
+  if (who.isBot) {
+    target = kind === 'bandito' ? botLastWordsTarget(game, who, rng) : diaryTarget(game, who, rng);
+    if (target === null) return;
+    const ev = evidence(game, target);
+    line = kind === 'bandito'
+      ? pick(LAST_WORDS_BOT, rng).replace('{t}', nm(target)).replace('{e}', ev.length ? `${nm(target)} ${pick(ev, rng)}.` : '')
+      : pick(DIARY_LINES, rng).replace('{t}', nm(target));
+    const go = button('Continua');
+    render(
+      heading(kind === 'bandito' ? 'Le ultime parole' : 'Il diario', who.name),
+      makeCard(kind === 'bandito' ? 'bot' : 'morte', { title: who.name.toUpperCase(), subtitle: kind === 'bandito' ? 'parla per l\'ultima volta' : 'ha lasciato un diario' }),
+      h('p', 'bubble big-bubble', kind === 'bandito' ? `«${line.trim()}»` : line),
+      h('p', 'hint', kind === 'bandito' ? 'Tra poco scoprirete se diceva la verità.' : 'Le vittime sono sempre Fedeli. Ma avevano ragione?'),
+      go,
+    );
+    sfxFlip();
+    await clicked(go);
+  } else {
+    const others = alive(game).filter((p) => p.id !== who.id);
+    const ch = choosePlayer(others, kind === 'bandito' ? 'Chi deve essere il prossimo?' : 'Chi sospettavi?');
+    const skip = button('Non dico niente', 'btn ghost');
+    render(
+      heading(kind === 'bandito' ? 'Le ultime parole' : 'Un ultimo sospetto', who.name),
+      h('p', 'story', kind === 'bandito'
+        ? `${who.name}, prima di rivelare chi sei, lascia un nome al tavolo. Ad alta voce.`
+        : `${who.name}, i Traditori ti hanno ucciso. Lascia un nome: chi sospettavi?`),
+      ch.el,
+      skip,
+    );
+    target = await Promise.race([ch.done, clicked(skip).then(() => null)]);
+    if (target === null) return;
+  }
+  addLastWords(game, who.id, target, kind);
+  learnFromLastWords(game, who, target);
+}
+
 // ---------- NOTTE ----------
 
 async function nightPhase(): Promise<{ morning: MorningResult; suspicions: Record<number, number> }> {
@@ -808,7 +1014,7 @@ async function nightPhase(): Promise<{ morning: MorningResult; suspicions: Recor
   const mode = nightMode(game);
   const go = button('Buonanotte');
   render(
-    heading('Cala la notte', mode === 'reclutamento' ? 'Stanotte le ombre cercano un nuovo alleato.' : 'Ognuno torna nella propria stanza.'),
+    heading('Cala la notte', mode === 'tregua' ? 'Luna piena: stanotte nessuno morirà.' : mode === 'reclutamento' ? 'Stanotte le ombre cercano un nuovo alleato.' : 'Ognuno torna nella propria stanza.'),
     h('p', 'story', 'Tutti, uno alla volta, prenderanno il telefono: così nessuno capisce chi è un Traditore.'),
     go,
   );
@@ -823,7 +1029,7 @@ async function nightPhase(): Promise<{ morning: MorningResult; suspicions: Recor
         botLantern(game, p, rng);
         p.item = null;
       }
-      if (p.role === 'traditore') picks[p.id] = botMurderPick(game, p, rng);
+      if (p.role === 'traditore' && mode !== 'tregua') picks[p.id] = botMurderPick(game, p, rng);
       continue;
     }
     await passTo(p, 'È notte. Prendi il telefono.');
@@ -839,7 +1045,10 @@ async function nightPhase(): Promise<{ morning: MorningResult; suspicions: Recor
 
     if (p.item === 'lanterna') await useLantern(p);
 
-    if (p.role === 'traditore') {
+    if (p.role === 'traditore' && mode === 'tregua') {
+      render(heading(p.name, 'Il covo dei Traditori'), makeCard('traditore'), h('p', 'story', 'La luna è troppo chiara: stanotte le ombre restano ferme. Domani si torna a caccia.'));
+      await privateDone();
+    } else if (p.role === 'traditore') {
       const mates = aliveTraitors(game).filter((t) => t.id !== p.id);
       const faithful = alive(game).filter((x) => x.role === 'fedele');
       const verb = mode === 'reclutamento' ? 'Chi vuoi reclutare con la lettera?' : 'Chi uccidete stanotte?';
@@ -860,7 +1069,7 @@ async function nightPhase(): Promise<{ morning: MorningResult; suspicions: Recor
   if (mode === 'reclutamento' && target !== null) {
     morning = await letterPhase(target);
   } else {
-    morning = resolveMurder(game, target);
+    morning = resolveMurder(game, mode === 'tregua' ? null : target);
   }
   return { morning, suspicions };
 }
@@ -929,7 +1138,7 @@ async function letterPhase(target: number) {
 
 async function morningPhase(m: MorningResult, suspicions: Record<number, number>) {
   bg.setNight(false);
-  const whispers = topSuspects(suspicions);
+  const whispers = game.event === 'nebbia' ? { ids: [] as number[], votes: 0 } : topSuspects(suspicions);
   if (whispers.ids.length === 1) record(game).whispers = whispers.ids;
   learnFromWhispers(game, whispers.ids);
   if (m.murdered !== null) learnFromMurder(game, m.murdered);
@@ -958,15 +1167,19 @@ async function morningPhase(m: MorningResult, suspicions: Record<number, number>
     cardSlot.append(makeCard('lettera', { subtitle: 'accettata' }));
     sfxBell(true);
     text.append(h('p', 'story', 'Nessuno è morto stanotte. Ma una lettera è stata accettata: i Traditori sono di nuovo di più.'));
+  } else if (game.event === 'luna') {
+    text.append(h('p', 'story', 'La luna piena ha vegliato su tutti. Nessuno manca a colazione.'));
   } else {
     text.append(h('p', 'story', 'Nessuno manca a colazione. Strano.'));
   }
+  if (game.event === 'nebbia') text.append(h('p', 'hint', 'La nebbia ha coperto ogni sussurro.'));
   if (whispers.ids.length === 1) {
     text.append(h('p', 'hint', WHISPER_LINE), h('p', 'big', byId(game, whispers.ids[0]).name));
   }
   const next = button('Continua');
   act(next);
   await clicked(next);
+  if (m.murdered !== null) await lastWords(byId(game, m.murdered), 'ucciso');
   game.round++;
 }
 
@@ -1159,7 +1372,10 @@ async function playOnce() {
           phase = { k: 'end', winner: w };
           break;
         }
-        if (!isFinal(game)) await missionPhase();
+        if (!isFinal(game)) {
+          await eventPhase();
+          if (game.event !== 'banchetto') await missionPhase();
+        } else game.event = undefined;
         phase = { k: 'table' };
         break;
       }

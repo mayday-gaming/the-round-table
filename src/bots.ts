@@ -100,6 +100,13 @@ export type Question = 'sospetto' | 'missione' | 'fiducia';
 export function evidence(g: Game, target: number): string[] {
   const out: string[] = [];
   for (const r of g.history) {
+    if (r.mirror && r.mirror.id === target && r.mirror.play === 'sabotaggio') out.push('lo Specchio l\'ha mostrato mentre sabotava');
+    for (const lw of r.lastWords ?? []) {
+      const by = byId(g, lw.by);
+      if (lw.target === target && by.role === 'fedele') {
+        out.push(lw.kind === 'ucciso' ? `${by.name}, ucciso dai Traditori, sospettava di lui` : `${by.name}, Fedele bandito, l'ha accusato prima di uscire`);
+      }
+    }
     if (r.mission && r.mission.sabotages && r.mission.squad.includes(target)) {
       out.push(`era nella squadra di "${r.mission.name}", che è stata sabotata`);
     }
@@ -120,7 +127,7 @@ export function botAnswer(g: Game, bot: Player, q: Question, rng: Rng): string {
     const ev = evidence(g, t.id);
     let line = ev.length ? `Sospetto di ${t.name}: ${pick(ev, rng)}.` : `Sospetto di ${t.name}. Non ho prove, è una sensazione.`;
     // il "tell": i traditori proteggono i compagni più spesso dei fedeli
-    if (bot.role === 'traditore' && mates.length && rng() < 0.35) {
+    if (bot.role === 'traditore' && mates.length && rng() < 0.35 * (g.event === 'banchetto' ? 1.8 : 1)) {
       line += ` Di ${pick(mates, rng).name}, invece, mi fido ciecamente.`;
     } else if (bot.role === 'fedele' && rng() < 0.15) {
       line += ` Di ${pick(others, rng).name}, invece, mi fido ciecamente.`;
@@ -132,7 +139,8 @@ export function botAnswer(g: Game, bot: Player, q: Question, rng: Rng): string {
     if (!last?.mission) return "Non c'è ancora stata nessuna missione.";
     if (!last.mission.squad.includes(bot.id)) return "Non ero nella squadra. Chiedete a chi c'era.";
     const sabotaged = g.lastPlays?.[bot.id] === 'sabotaggio';
-    if (sabotaged && rng() < 0.4) return pick(['Oro... ovviamente oro. Perché me lo chiedi?', 'Ho giocato oro. Credo. Sì, oro.', 'Che domanda è? Oro, chiaro.'], rng);
+    const wine = g.event === 'banchetto' ? 1.8 : 1;
+    if (sabotaged && rng() < 0.4 * wine) return pick(['Oro... ovviamente oro. Perché me lo chiedi?', 'Ho giocato oro. Credo. Sì, oro.', 'Che domanda è? Oro, chiaro.'], rng);
     if (!sabotaged && rng() < 0.08) return 'Oro... perché mi guardate così?';
     return pick(['Ho giocato Oro.', 'Oro, senza esitare.', "Oro. E vorrei sapere chi non l'ha fatto."], rng);
   }
@@ -154,7 +162,19 @@ export function botSuspicionPick(g: Game, bot: Player, rng: Rng): number {
   return mostSuspect(g, bot, others, rng).id;
 }
 
-export function botBallot(g: Game, bot: Player, candidates: number[], rng: Rng): Ballot {
+export function botBallot(g: Game, bot: Player, candidates: number[], rng: Rng, sofar?: Map<number, number>): Ballot {
+  // voto a catena: chi vota dopo tende a seguire la valanga
+  if (sofar && sofar.size) {
+    const s = sus(g, bot.id);
+    for (const [t, n] of sofar) if (t !== bot.id) s[t] = (s[t] ?? 0) + 0.35 * n;
+    const b = botBallotInner(g, bot, candidates, rng);
+    for (const [t, n] of sofar) if (t !== bot.id) s[t] = (s[t] ?? 0) - 0.35 * n;
+    return b;
+  }
+  return botBallotInner(g, bot, candidates, rng);
+}
+
+function botBallotInner(g: Game, bot: Player, candidates: number[], rng: Rng): Ballot {
   let pool = candidates.filter((id) => id !== bot.id).map((id) => byId(g, id));
   if (bot.role === 'traditore') {
     const faithful = pool.filter((p) => p.role === 'fedele');
@@ -232,7 +252,7 @@ export function learnFromMurder(g: Game, victim: number) {
  * piccola probabilità di sentire puzza di bruciato vicino a un vero traditore
  * (e ogni tanto si sbaglia). Senza questo, i bot sarebbero ciechi.
  */
-export function botIntuition(g: Game, rng: Rng, strength = 0.35) {
+export function botIntuition(g: Game, rng: Rng, strength = 0.2) {
   const traitors = alive(g).filter((p) => p.role === 'traditore');
   for (const bot of bots(g)) {
     if (bot.role !== 'fedele' || !traitors.length) continue;
@@ -242,4 +262,42 @@ export function botIntuition(g: Game, rng: Rng, strength = 0.35) {
       bump(g, bot.id, pick(others, rng).id, 0.6);
     }
   }
+}
+
+// ---------- Minigioco, specchio, ultime parole ----------
+
+/** Precisione del bot nel minigioco. I traditori a volte sbagliano apposta. */
+export function botQuality(bot: Player, rng: Rng): number {
+  if (bot.role === 'traditore' && rng() < 0.3) return 0.15 + rng() * 0.2;
+  return 0.5 + rng() * 0.5;
+}
+
+export function learnFromMirror(g: Game, id: number, play: MissionPlay) {
+  for (const bot of bots(g)) {
+    if (bot.role !== 'fedele') continue;
+    bump(g, bot.id, id, play === 'sabotaggio' ? 5 : -1);
+  }
+}
+
+/** Chi parla per ultimo: un fedele bandito o ucciso dice il vero (per quel che sa). */
+export function learnFromLastWords(g: Game, by: Player, target: number) {
+  const w = by.role === 'fedele' ? 1.1 : -0.5;
+  for (const bot of bots(g)) if (bot.role === 'fedele') bump(g, bot.id, target, w);
+}
+
+export function botLastWordsTarget(g: Game, bot: Player, rng: Rng): number | null {
+  const others = alive(g).filter((p) => p.id !== bot.id);
+  if (!others.length) return null;
+  if (bot.role === 'traditore') {
+    const f = others.filter((p) => p.role === 'fedele');
+    return pick(f.length ? f : others, rng).id; // depista fino all'ultimo
+  }
+  return mostSuspect(g, bot, others, rng).id;
+}
+
+/** Diario della vittima: il bot ucciso sospettava di qualcuno. */
+export function diaryTarget(g: Game, victim: Player, rng: Rng): number | null {
+  const others = alive(g).filter((p) => p.id !== victim.id);
+  if (!others.length) return null;
+  return mostSuspect(g, victim, others, rng).id;
 }

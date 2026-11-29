@@ -16,6 +16,13 @@ Gioco di carte 2D da browser ispirato a *The Traitors*: Fedeli contro Traditori,
 5. **Notte**: i Traditori uccidono un Fedele (lo Scudo lo salva) oppure, dopo aver perso un compagno, reclutano qualcuno con una lettera.
 6. **Fuoco finale**: quando restate in pochi, si vota se chiudere. Se tutti dicono basta e c'è ancora un Traditore, il montepremi è suo.
 
+## Cosa rende ogni partita diversa
+
+- **Eventi del castello**: ogni giorno una carta cambia le regole (Tempesta, Banchetto, Voto a Catena, Luna Piena, Testimone, Nebbia, Specchio).
+- **Minigioco di missione**: ferma la lancetta nella zona d'oro. I Traditori possono sbagliare apposta: un sabotaggio silenzioso.
+- **Ultime parole e diario**: chi viene bandito lascia un nome prima di rivelare il ruolo; i bot uccisi lasciano un diario con il loro sospetto.
+- **Tavolo vivo**: i bot si accusano, si rispondono e si accodano; reagiscono quando vengono votati.
+
 ## Sviluppo
 
 ```bash

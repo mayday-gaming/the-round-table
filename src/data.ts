@@ -46,3 +46,43 @@ export const BOT_TALK = {
     'Se mi bandite, lo rimpiangerete domani mattina.',
   ],
 };
+
+import type { EventId } from './game';
+
+export interface CastleEvent {
+  id: EventId;
+  name: string;
+  text: string;
+}
+
+export const EVENTS: CastleEvent[] = [
+  { id: 'calma', name: 'Il primo giorno', text: 'Il castello vi osserva. Nessuna regola speciale, per ora.' },
+  { id: 'tempesta', name: 'La Tempesta', text: 'Oggi la missione vale doppio: ogni oro e ogni sabotaggio pesano il doppio.' },
+  { id: 'banchetto', name: 'Il Banchetto', text: 'Niente missione: si mangia e si beve. Il vino scioglie le lingue: più domande ai bot, e i Traditori si tradiscono più spesso.' },
+  { id: 'catena', name: 'Il Voto a Catena', text: 'Al Tavolo si vota uno alla volta, e chi vota vede i voti già dati. Le valanghe sono servite.' },
+  { id: 'luna', name: 'La Luna Piena', text: 'Stanotte la luna è troppo chiara: i Traditori non possono uccidere né reclutare.' },
+  { id: 'testimone', name: 'Il Testimone', text: 'Qualcuno ha visto qualcosa. Un Fedele ha ricevuto in segreto una Lanterna.' },
+  { id: 'nebbia', name: 'La Nebbia', text: 'Il capo missione si perde nella nebbia: la squadra la sceglie il caso. E stanotte nessun sussurro.' },
+  { id: 'specchio', name: 'Lo Specchio', text: 'Lo specchio antico mostra la carta che qualcuno ha giocato nell\'ultima missione.' },
+];
+
+export const LAST_WORDS_BOT = [
+  'Prima di andare: guardate {t}. {e}',
+  'Avete sbagliato persona. Il prossimo dev\'essere {t}. {e}',
+  'Ricordatevi di me quando scoprirete {t}. {e}',
+];
+
+export const DIARY_LINES = [
+  'Nel diario trovato sul comodino, l\'ultima riga: «Domani dico a tutti che {t} mente.»',
+  'Sul diario, un nome cerchiato due volte: {t}.',
+  'L\'ultima pagina del diario: «{t} mi guarda in modo strano.»',
+];
+
+export const BOT_REPLY = [
+  '{a}, ma come ti permetti?',
+  'Sentite {a}: accusa per coprire qualcuno.',
+  'Io non ho niente da nascondere, {a}.',
+  'Interessante, {a}. E tu dov\'eri durante la missione?',
+];
+
+export const VOTE_REACTIONS = ['Tradimento!', 'Ma davvero?', 'Ve ne pentirete.', 'Lo sapevo.', 'Anche tu?', 'Ridicolo.'];

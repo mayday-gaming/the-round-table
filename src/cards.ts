@@ -2,7 +2,7 @@
 
 export type CardKind =
   | 'retro' | 'fedele' | 'traditore' | 'scudo' | 'pugnale' | 'oro'
-  | 'sabotaggio' | 'missione' | 'voto' | 'lettera' | 'morte' | 'vuoto' | 'bot' | 'lanterna';
+  | 'sabotaggio' | 'missione' | 'voto' | 'lettera' | 'morte' | 'vuoto' | 'bot' | 'lanterna' | 'evento';
 
 export interface CardOpts {
   title?: string;
@@ -485,6 +485,35 @@ export function drawCard(canvas: HTMLCanvasElement, kind: CardKind, opts: CardOp
       c.font = 'italic 12px Georgia, serif';
       c.textAlign = 'center';
       wrapText(c, opts.subtitle ?? '', cx, 190, CARD_W - 44, 16);
+      break;
+    }
+    case 'evento': {
+      darkFace(c, '#1c2430', '#0a0d12');
+      border(c, GOLD);
+      // luna e torre stilizzate
+      const mg = c.createRadialGradient(cx + 30, 70, 4, cx + 30, 70, 46);
+      mg.addColorStop(0, 'rgba(255,244,214,0.95)');
+      mg.addColorStop(0.45, 'rgba(240,220,170,0.6)');
+      mg.addColorStop(1, 'rgba(240,220,170,0)');
+      c.fillStyle = mg;
+      c.beginPath();
+      c.arc(cx + 30, 70, 46, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = '#05070b';
+      c.fillRect(cx - 52, 70, 34, 110);
+      c.beginPath();
+      c.moveTo(cx - 58, 72);
+      c.lineTo(cx - 35, 40);
+      c.lineTo(cx - 12, 72);
+      c.fill();
+      c.fillRect(cx - 18, 120, 70, 60);
+      c.fillStyle = '#e8c070';
+      c.fillRect(cx - 40, 100, 8, 12);
+      title(c, opts.title ?? 'EVENTO', GOLD, 200, 15);
+      c.fillStyle = '#cbb8a0';
+      c.font = 'italic 11px Georgia, serif';
+      c.textAlign = 'center';
+      wrapText(c, opts.subtitle ?? '', cx, 224, CARD_W - 44, 14);
       break;
     }
     case 'voto':

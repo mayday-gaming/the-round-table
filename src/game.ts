@@ -43,6 +43,8 @@ export interface Game {
   leaderCursor: number;
   /** giocate dell'ultima missione (segrete: solo i bot ricordano la propria) */
   lastPlays?: Record<number, MissionPlay>;
+  /** evento del giorno corrente */
+  event?: EventId;
 }
 
 export interface RoundRecord {
@@ -54,6 +56,9 @@ export interface RoundRecord {
   shielded?: boolean;
   recruited?: boolean;
   whispers?: number[];
+  event?: EventId;
+  mirror?: { id: number; play: MissionPlay };
+  lastWords?: { by: number; target: number; kind: 'bandito' | 'ucciso' }[];
 }
 
 export function record(g: Game): RoundRecord {
@@ -182,7 +187,14 @@ export interface MissionResult {
   rewardTo: number | null;
 }
 
-export function resolveMission(g: Game, m: Mission, plays: Record<number, MissionPlay>, rng: Rng): MissionResult {
+/**
+ * quality: precisione del minigioco (0..1) per chi gioca oro. Un traditore può
+ * anche "sbagliare apposta": un sabotaggio silenzioso che nessuno vede.
+ */
+export function resolveMission(
+  g: Game, m: Mission, plays: Record<number, MissionPlay>, rng: Rng, quality: Record<number, number> = {},
+): MissionResult {
+  let goldValue = 0;
   let golds = 0;
   let sabotages = 0;
   const contributors: number[] = [];
@@ -192,10 +204,11 @@ export function resolveMission(g: Game, m: Mission, plays: Record<number, Missio
     if (p.role === 'fedele') play = 'oro'; // i fedeli non possono sabotare
     if (play === 'oro') {
       golds++;
+      goldValue += m.gold * Math.max(0, Math.min(1, quality[p.id] ?? 1));
       contributors.push(p.id);
     } else sabotages++;
   }
-  const delta = golds * m.gold - sabotages * m.sabotage;
+  const delta = Math.round(goldValue / 50) * 50 - sabotages * m.sabotage;
   g.pot = Math.max(0, g.pot + delta);
   const success = sabotages <= m.maxSabotage;
   let rewardTo: number | null = null;
@@ -212,6 +225,44 @@ export function resolveMission(g: Game, m: Mission, plays: Record<number, Missio
   record(g).mission = { name: m.name, leader: -1, squad: Object.keys(plays).map(Number), golds, sabotages };
   g.log.push(`Missione "${m.name}" (squadra di ${golds + sabotages}): ${golds} oro, ${sabotages} sabotaggi (${delta >= 0 ? '+' : ''}${delta})`);
   return { golds, sabotages, delta, success, rewardTo };
+}
+
+// ---------- Eventi del castello ----------
+
+export type EventId = 'calma' | 'tempesta' | 'banchetto' | 'catena' | 'luna' | 'testimone' | 'nebbia' | 'specchio';
+
+export function drawEvent(g: Game, rng: Rng, ids: EventId[]): EventId {
+  if (g.round === 1) return 'calma';
+  const recent = g.history.slice(-2).map((r) => r.event);
+  let pool = ids.filter((e) => !recent.includes(e));
+  // lo specchio serve solo se c'è stata una missione con delle giocate da riflettere
+  if (!g.lastPlays) pool = pool.filter((e) => e !== 'specchio');
+  return pick(pool.length ? pool : ids, rng);
+}
+
+/** Specchio: rivela pubblicamente la carta giocata da un membro dell'ultima squadra. */
+export function mirrorReveal(g: Game, rng: Rng): { id: number; play: MissionPlay } | null {
+  if (!g.lastPlays) return null;
+  const ids = Object.keys(g.lastPlays).map(Number).filter((id) => byId(g, id).alive);
+  if (!ids.length) return null;
+  const id = pick(ids, rng);
+  const play = byId(g, id).role === 'fedele' ? 'oro' : g.lastPlays[id];
+  record(g).mirror = { id, play };
+  return { id, play };
+}
+
+/** Testimone: un fedele a caso senza oggetti riceve una Lanterna. */
+export function giveWitness(g: Game, rng: Rng): number | null {
+  const pool = aliveFaithful(g).filter((p) => p.item === null);
+  if (!pool.length) return null;
+  const p = pick(pool, rng);
+  p.item = 'lanterna';
+  return p.id;
+}
+
+export function addLastWords(g: Game, by: number, target: number, kind: 'bandito' | 'ucciso') {
+  const r = record(g);
+  r.lastWords = [...(r.lastWords ?? []), { by, target, kind }];
 }
 
 // ---------- Tavolo Rotondo ----------
@@ -261,9 +312,10 @@ export function banish(g: Game, id: number): Player {
 
 // ---------- Notte ----------
 
-export type NightMode = 'omicidio' | 'reclutamento';
+export type NightMode = 'omicidio' | 'reclutamento' | 'tregua';
 
 export function nightMode(g: Game): NightMode {
+  if (g.event === 'luna') return 'tregua';
   // si recluta solo se c'è stato un traditore bandito e resta un margine di fedeli
   if (g.pendingRecruit && aliveFaithful(g).length > aliveTraitors(g).length + 1) return 'reclutamento';
   return 'omicidio';

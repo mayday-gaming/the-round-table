@@ -310,3 +310,22 @@ details.panel ol { padding-left: 20px; font-size: 0.88rem; color: var(--muted); 
 .final-item.out .card { opacity: 0.45; }
 .final-name { font-size: 0.8rem; font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .final-fate { font-size: 0.7rem; color: var(--muted); }
+
+/* ---------- minigioco, reazioni ---------- */
+
+.tg-track {
+  position: relative; width: 100%; max-width: 420px; height: 56px; border-radius: 28px;
+  background: linear-gradient(90deg, #3a0f0f, #2a1f14 25%, #2a1f14 75%, #3a0f0f);
+  border: 1px solid var(--gold-soft); overflow: hidden; touch-action: manipulation; cursor: pointer;
+}
+.tg-zone { position: absolute; top: 0; bottom: 0; left: 35%; width: 30%; background: rgba(212, 175, 106, 0.22); }
+.tg-sweet { position: absolute; top: 0; bottom: 0; left: 45%; width: 10%; background: linear-gradient(#f2d48a, #b98d3e); opacity: 0.85; }
+.tg-needle {
+  position: absolute; top: -4px; bottom: -4px; width: 4px; margin-left: -2px; left: 50%;
+  background: #fff6dc; box-shadow: 0 0 12px #fff2c0; border-radius: 2px;
+}
+.vote-slot { position: relative; justify-content: center; }
+.bubble.react { position: absolute; bottom: 6px; left: 50%; transform: translateX(-50%); white-space: nowrap; max-width: none; align-self: auto; }
+.big-bubble { font-size: 1.05rem; max-width: 100%; align-self: center; text-align: center; }
+.brief { max-height: 24dvh; overflow-y: auto; flex: none; }
+.card-row:not(.pair) > .card:only-child { --card-w: var(--card-main); }

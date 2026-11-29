@@ -2,12 +2,14 @@ import { describe, it, expect } from 'vitest';
 import {
   squadSize, nextLeader, createGame, alive, aliveTraitors, checkWinner, isFinal, resolveMission, tallyVotes, banish,
   nightMode, traitorsTarget, resolveMurder, resolveRecruit, finalOutcome, nextMission, MissionPlay,
+  drawEvent, mirrorReveal, giveWitness, shuffle, byId,
 } from './game';
 import {
   botMissionPlay, botBallot, botMurderPick, botAcceptsRecruit, botEndVote, botSuspicionPick,
   learnFromVote, learnFromWhispers, botIntuition, botSquad, learnFromMission, botLantern,
+  botQuality, learnFromMirror, learnFromLastWords, botLastWordsTarget, diaryTarget,
 } from './bots';
-import { MISSIONS } from './data';
+import { MISSIONS, EVENTS } from './data';
 
 function seeded(seed: number) {
   return () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
@@ -20,12 +22,26 @@ function simulate(n: number, seed: number) {
   for (let guard = 0; guard < 50; guard++) {
     let w = checkWinner(g);
     if (w) return { g, w };
-    if (!isFinal(g)) {
-      const m = nextMission(g, MISSIONS, rng);
-      const squad = botSquad(g, nextLeader(g), squadSize(g), rng);
+    g.event = drawEvent(g, rng, EVENTS.map((e) => e.id));
+    if (g.event === 'testimone') giveWitness(g, rng);
+    if (g.event === 'specchio') {
+      const mr = mirrorReveal(g, rng);
+      if (mr) learnFromMirror(g, mr.id, mr.play);
+    }
+    if (!isFinal(g) && g.event !== 'banchetto') {
+      let m = nextMission(g, MISSIONS, rng);
+      if (g.event === 'tempesta') m = { ...m, gold: m.gold * 2, sabotage: m.sabotage * 2 };
+      const leader = nextLeader(g);
+      const squad = g.event === 'nebbia'
+        ? shuffle(alive(g).map((p) => p.id), rng).slice(0, squadSize(g))
+        : botSquad(g, leader, squadSize(g), rng);
       const plays: Record<number, MissionPlay> = {};
-      for (const id of squad) plays[id] = botMissionPlay(g, g.players[id], rng, squad);
-      const r = resolveMission(g, m, plays, rng);
+      const q: Record<number, number> = {};
+      for (const id of squad) {
+        plays[id] = botMissionPlay(g, g.players[id], rng, squad);
+        q[id] = botQuality(g.players[id], rng);
+      }
+      const r = resolveMission(g, m, plays, rng, q);
       learnFromMission(g, squad, r.sabotages);
     }
     botIntuition(g, rng);
@@ -34,6 +50,8 @@ function simulate(n: number, seed: number) {
     const res = tallyVotes(g, ballots, rng);
     const out = banish(g, res.leaders[0]);
     learnFromVote(g, ballots, out);
+    const lw = botLastWordsTarget(g, out, rng);
+    if (lw !== null) learnFromLastWords(g, out, lw);
     w = checkWinner(g);
     if (w) return { g, w };
     if (isFinal(g)) {
@@ -48,7 +66,13 @@ function simulate(n: number, seed: number) {
     for (const p of alive(g)) if (p.item === 'lanterna') { botLantern(g, p, rng); p.item = null; }
     const target = traitorsTarget(picks, rng);
     if (mode === 'reclutamento' && target !== null) resolveRecruit(g, target, botAcceptsRecruit(rng));
-    else resolveMurder(g, target);
+    else if (mode === 'omicidio') {
+      const mm = resolveMurder(g, target);
+      if (mm.murdered !== null) {
+        const d = diaryTarget(g, byId(g, mm.murdered), rng);
+        if (d !== null) learnFromLastWords(g, byId(g, mm.murdered), d);
+      }
+    }
     learnFromWhispers(g, []);
     g.round++;
   }
