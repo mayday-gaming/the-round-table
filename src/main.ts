@@ -30,12 +30,61 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', ...children:
   return e;
 }
 
+/** È un pulsante (o una riga di soli pulsanti) da mettere nella barra azioni in basso? */
+function isAction(n: Child): n is HTMLElement {
+  if (!(n instanceof HTMLElement)) return false;
+  if (n instanceof HTMLButtonElement) return n.classList.contains('btn');
+  return n.classList.contains('row') && [...n.children].every((c) => c instanceof HTMLButtonElement);
+}
+
+/**
+ * Ogni schermata occupa esattamente lo schermo: contenuto al centro (scorre solo
+ * dentro se serve) e pulsanti principali fissi in basso, sotto il pollice.
+ */
 function render(...children: Child[]) {
   stage.replaceChildren();
-  const wrap = h('div', 'screen', ...children);
+  const list = children.filter(Boolean) as (Node | string)[];
+  const actions: HTMLElement[] = [];
+  while (list.length && isAction(list[list.length - 1] as Child)) actions.unshift(list.pop() as HTMLElement);
+  const body = h('div', 'body', ...list);
+  const bar = h('div', 'actions', ...actions);
+  const wrap = h('div', 'screen', body, bar);
   stage.append(wrap);
-  window.scrollTo(0, 0);
+  updateStatus();
+  requestAnimationFrame(() => fitBody(body));
   return wrap;
+}
+
+/** Aggiunge pulsanti alla barra in basso della schermata corrente. */
+function act(...btns: HTMLElement[]) {
+  stage.querySelector('.actions')?.append(...btns);
+  refit();
+}
+
+function refit() {
+  const body = stage.querySelector<HTMLElement>('.body');
+  if (body) requestAnimationFrame(() => fitBody(body));
+}
+
+/** Se il contenuto non entra, il corpo diventa scorrevole e allineato in alto. */
+function fitBody(body: HTMLElement) {
+  body.classList.toggle('overflow', body.scrollHeight > body.clientHeight + 2);
+}
+
+function updateStatus() {
+  const el = document.getElementById('status');
+  if (!el) return;
+  if (!game) {
+    el.textContent = '';
+    return;
+  }
+  el.replaceChildren(
+    h('span', '', `Giorno ${game.round}`),
+    h('span', 'dot', '·'),
+    h('span', 'gold', `${game.pot.toLocaleString('it-IT')} €`),
+    h('span', 'dot', '·'),
+    h('span', '', `${alive(game).length} al tavolo`),
+  );
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -54,9 +103,11 @@ function heading(text: string, sub?: string) {
   return h('header', 'heading', h('h1', '', text), sub ? h('p', 'sub', sub) : null);
 }
 
-function potBadge(g: Game) {
-  return h('div', 'pot', `Montepremi: ${g.pot.toLocaleString('it-IT')} €`);
+function potBadge(_g: Game): null {
+  updateStatus();
+  return null;
 }
+
 
 /** Lista di nomi come pulsanti: ritorna l'id scelto. */
 function choosePlayer(players: Player[], label: string): { el: HTMLElement; done: Promise<number> } {
@@ -109,8 +160,8 @@ async function passTo(p: Player, why: string) {
       h('h1', 'pass-name', p.name),
       h('p', 'sub', why),
       h('p', 'hint', 'Gli altri distolgano lo sguardo.'),
-      b,
     ),
+    b,
   );
   await clicked(b);
   sfxFlip();
@@ -118,7 +169,7 @@ async function passTo(p: Player, why: string) {
 
 async function privateDone(text = 'Fatto, copri lo schermo') {
   const b = button(text, 'btn ghost');
-  stage.querySelector('.screen')!.append(b);
+  act(b);
   await clicked(b);
 }
 
@@ -149,7 +200,7 @@ async function setup(): Promise<Game> {
 
   return new Promise((resolve) => {
     const list = h('div', 'seats');
-    const counter = h('p', 'sub');
+    const counter = h('span', 'hint');
     const traitorSel = h('select', 'select');
     const timeSel = h('select', 'select');
     for (const [v, l] of [[60, '1 minuto'], [120, '2 minuti'], [180, '3 minuti'], [300, '5 minuti'], [0, 'Nessun timer']] as const) {
@@ -197,7 +248,7 @@ async function setup(): Promise<Game> {
         list.append(h('div', 'seat', toggle, input, del));
       });
       const nh = seats.filter((s) => !s.isBot).length;
-      counter.textContent = `${seats.length} al tavolo · ${nh} ${nh === 1 ? 'amico' : 'amici'} · ${seats.length - nh} bot`;
+      counter.textContent = `${seats.length} · ${nh} ${nh === 1 ? 'amico' : 'amici'}, ${seats.length - nh} bot`;
       addHuman.disabled = addBot.disabled = seats.length >= MAX_PLAYERS;
       refreshTraitors();
     };
@@ -228,43 +279,49 @@ async function setup(): Promise<Game> {
       resolve(createGame(clean, t, rng));
     });
 
-    render(
-      h('div', 'title-card', makeCard('retro')),
-      heading('Il Tavolo Rotondo', 'Fedeli contro Traditori, attorno allo stesso tavolo.'),
-      h('div', 'panel',
-        h('h2', '', 'Chi siede al tavolo'),
-        h('p', 'hint', 'Amici e bot insieme: passatevi il telefono per le scelte segrete. Da solo? Tu e i bot.'),
+    const rules = button('Come si gioca', 'btn ghost small');
+    rules.addEventListener('click', showRules);
+    const scr = render(
+      h('div', 'setup-head', makeCard('retro'), h('div', '',
+        h('h1', 'setup-title', 'Il Tavolo Rotondo'),
+        h('p', 'sub', 'Fedeli contro Traditori. Amici e bot, un solo telefono.'),
+      )),
+      h('div', 'panel seats-panel',
+        h('div', 'panel-head', h('h2', '', 'Al tavolo'), counter),
         list,
-        h('div', 'row', addHuman, addBot),
-        counter,
+        h('div', 'row tight', addHuman, addBot),
       ),
-      h('div', 'panel',
-        h('h2', '', 'Regole della casa'),
+      h('div', 'panel settings',
         h('label', 'field', h('span', '', 'Traditori'), traitorSel),
-        h('label', 'field', h('span', '', 'Discussione al tavolo'), timeSel),
+        h('label', 'field', h('span', '', 'Discussione'), timeSel),
       ),
-      rulesPanel(),
       err,
-      start,
+      h('div', 'row', rules, start),
     );
+    scr.classList.add('setup');
     redraw();
   });
 }
 
-function rulesPanel() {
-  const d = h('details', 'panel rules');
-  d.append(
-    h('summary', '', 'Come si gioca'),
-    h('ol', '',
+function showRules() {
+  const close = button('Ho capito', 'btn small');
+  const overlay = h('div', 'overlay',
+    h('div', 'notebook',
+      h('h2', '', 'Come si gioca'),
+      h('ol', 'rules-list',
       h('li', '', 'Ognuno riceve in segreto una carta: Fedele o Traditore. I Traditori si conoscono tra loro.'),
       h('li', '', 'Missione: il capo missione (a turno) sceglie una squadra di circa metà tavolo. Solo la squadra gioca carte coperte: l\'Oro riempie il montepremi, il Sabotaggio (solo Traditori) lo svuota. Se c\'è un sabotaggio, il colpevole è per forza in squadra.'),
       h('li', '', 'Premi segreti a chi ha dato oro: Scudo (salva da un omicidio), Pugnale (voto doppio), Lanterna (di notte illumini due persone e scopri se tra loro c\'è un Traditore).'),
       h('li', '', 'Tavolo Rotondo: leggete "Cosa sappiamo" e il 📜 Taccuino (squadre, voti, ruoli rivelati), interrogate i bot (i Traditori a volte si tradiscono), poi votate in segreto. Il bandito rivela il suo ruolo.'),
       h('li', '', 'Notte: i Traditori uccidono un Fedele (lo Scudo lo salva). Se un Traditore è stato bandito, possono invece reclutare qualcuno con una lettera.'),
       h('li', '', 'Finale: quando restate in pochi, si vota se chiudere il gioco. Se tutti dicono basta e c\'è ancora un Traditore, il montepremi è suo.'),
+      ),
+      close,
     ),
   );
-  return d;
+  close.addEventListener('click', () => overlay.remove());
+  overlay.addEventListener('click', (e) => e.target === overlay && overlay.remove());
+  document.body.append(overlay);
 }
 
 // ---------- TACCUINO ----------
@@ -320,7 +377,7 @@ async function revealRoles() {
     h('p', 'story', 'Il castello vi accoglie. Ognuno scoprirà ora, in segreto, da che parte sta.'),
   );
   const go = button('Distribuisci');
-  stage.querySelector('.screen')!.append(go);
+  act(go);
   await clicked(go);
 
   for (const p of humans) {
@@ -473,10 +530,10 @@ async function missionPhase() {
     h('p', 'story', res.success && res.rewardTo !== null
       ? `Missione riuscita: ${{ scudo: 'uno Scudo', pugnale: 'un Pugnale', lanterna: 'una Lanterna' }[m.reward]} è stato consegnato in segreto a chi ha dato oro.`
       : res.success ? 'Missione riuscita, ma nessun premio da assegnare.' : 'Missione fallita: nessun premio stavolta.'),
-    potBadge(game),
   );
+  updateStatus();
   const next = button('Al Tavolo Rotondo');
-  result.append(next);
+  act(next);
   await clicked(next);
 }
 
@@ -511,72 +568,74 @@ function dayBrief(): HTMLElement | null {
   if (yesterday?.banished) facts.push(`Ieri è stato bandito ${nm(yesterday.banished.id)}: era ${yesterday.banished.role === 'traditore' ? 'un Traditore' : 'Fedele'}.`);
   if (yesterday?.murdered !== undefined) facts.push(`Stanotte è stato ucciso ${nm(yesterday.murdered)}. Chi lo infastidiva?`);
   if (!facts.length) return null;
-  return h('div', 'panel brief', h('h2', '', 'Cosa sappiamo'), ...facts.map((f) => h('p', '', f)));
+  return h('div', 'panel brief', ...facts.map((f) => h('p', '', f)));
 }
 
 const QUESTIONS: { q: Question; label: string }[] = [
-  { q: 'sospetto', label: 'Di chi sospetti?' },
-  { q: 'missione', label: 'Cosa hai giocato in missione?' },
-  { q: 'fiducia', label: 'Perché dovremmo fidarci di te?' },
+  { q: 'sospetto', label: 'Chi sospetti?' },
+  { q: 'missione', label: 'Cosa hai giocato?' },
+  { q: 'fiducia', label: 'Perché fidarci?' },
 ];
+
+function say(chat: HTMLElement, el: HTMLElement) {
+  chat.append(el);
+  chat.scrollTo({ top: chat.scrollHeight, behavior: 'smooth' });
+}
 
 /** Interrogatorio: il tavolo può fare domande ai bot (le risposte dei Traditori possono tradirli). */
 function interrogation(chat: HTMLElement): HTMLElement | null {
   const bots = alive(game).filter((p) => p.isBot);
   if (!bots.length) return null;
   let left = Math.min(8, bots.length + 3);
-  const counter = h('p', 'hint');
-  const qs = h('div', 'row');
-  const who = h('div', 'alive-list');
+  const counter = h('span', 'hint');
+  const qs = h('div', 'q-row');
+  const who = h('div', 'chip-scroll');
   let target: Player | null = null;
-  const upd = () => (counter.textContent = left ? `Domande rimaste: ${left}` : 'Basta domande: ora decidete.');
+  const upd = () => (counter.textContent = left ? `${left} domande` : 'finite');
   for (const b of bots) {
     const chip = button(b.name, 'chip bot pick');
     chip.addEventListener('click', () => {
       target = b;
       who.querySelectorAll('.pick').forEach((c) => c.classList.toggle('selected', c === chip));
-      qs.hidden = left <= 0;
+      qs.querySelectorAll('button').forEach((x) => ((x as HTMLButtonElement).disabled = left <= 0));
     });
     who.append(chip);
   }
   for (const { q, label } of QUESTIONS) {
-    const qb = button(label, 'btn small ghost');
+    const qb = button(label, 'q-btn');
+    qb.disabled = true;
     qb.addEventListener('click', () => {
       if (!target || left <= 0) return;
       left--;
       upd();
-      chat.append(h('p', 'bubble ask', `Tavolo → ${target.name}: ${label}`));
+      say(chat, h('p', 'bubble ask', `→ ${target.name}: ${label}`));
       const t = target;
       setTimeout(() => {
-        chat.append(h('p', 'bubble', `${t.name}: «${botAnswer(game, t, q, rng)}»`));
+        say(chat, h('p', 'bubble', `${t.name}: «${botAnswer(game, t, q, rng)}»`));
         sfxFlip();
       }, 700 + rng() * 600);
-      if (left <= 0) qs.hidden = true;
+      if (left <= 0) qs.querySelectorAll('button').forEach((x) => ((x as HTMLButtonElement).disabled = true));
     });
     qs.append(qb);
   }
-  qs.hidden = true;
   upd();
-  return h('div', 'panel', h('h2', '', 'Interrogatorio'), h('p', 'hint', 'Tocca un bot, poi fai una domanda. Agli amici chiedete a voce.'), who, qs, counter);
+  return h('div', 'panel interrog',
+    h('div', 'panel-head', h('h2', '', 'Interroga un bot'), counter),
+    who, qs);
 }
 
 async function discussion() {
   const timer = h('div', 'timer');
   const chat = h('div', 'chat');
   const go = button('Si vota');
-  const nb = button('📜 Taccuino', 'btn small ghost');
-  nb.addEventListener('click', openNotebook);
-  render(
-    heading('Il Tavolo Rotondo', `${alive(game).length} ospiti al tavolo`),
-    potBadge(game),
-    discussionSeconds ? timer : null,
+  const scr = render(
+    h('div', 'table-head', h('h1', '', 'Tavolo Rotondo'), discussionSeconds ? timer : null),
     dayBrief(),
-    nb,
     interrogation(chat),
     chat,
-    h('div', 'alive-list', ...alive(game).map((p) => h('span', `chip ${p.isBot ? 'bot' : ''}`, p.name))),
     go,
   );
+  scr.classList.add('table');
   let left = discussionSeconds;
   let stop = false;
   const tick = async () => {
@@ -596,7 +655,7 @@ async function discussion() {
     for (const line of botChatter()) {
       await sleep(1800 + rng() * 1800);
       if (stop) return;
-      chat.append(h('p', 'bubble', line));
+      say(chat, h('p', 'bubble', line));
     }
   })();
   await clicked(go);
@@ -633,29 +692,57 @@ async function collectVotes(candidates: number[], voters: Player[], title: strin
 
 async function revealVotes(ballots: Ballot[]): Promise<number[]> {
   const res = tallyVotes(game, ballots, rng);
-  const row = h('div', 'card-row votes');
-  const tallyEl = h('div', 'tally');
+  // una sola carta grande che si gira per ogni voto, e sotto la classifica a barre
+  const slot = h('div', 'vote-slot');
+  const who = h('p', 'hint vote-who');
+  const tallyEl = h('div', 'tally-bars');
+  const skip = button('Salta animazione', 'btn small ghost');
   const next = button('Continua');
-  next.hidden = true;
-  render(heading('Lo spoglio', 'Uno alla volta, mostrate il nome.'), row, tallyEl, next);
+  next.disabled = true;
+  render(heading('Lo spoglio', `${ballots.length} voti, uno alla volta`), slot, who, tallyEl, skip, next);
+  let fast = false;
+  skip.addEventListener('click', () => (fast = true), { once: true });
   const running = new Map<number, number>();
+  const total = ballots.reduce((t, b) => t + (b.weight ?? 1), 0);
+  const drawTally = (last?: number) => {
+    const max = Math.max(1, ...running.values());
+    tallyEl.replaceChildren(
+      ...[...running.entries()].sort((a, b2) => b2[1] - a[1]).map(([id, n]) =>
+        h('div', `bar-row ${id === last ? 'hit' : ''}`,
+          h('span', 'bar-name', byId(game, id).name),
+          (() => {
+            const track = h('span', 'bar-track');
+            const fill = h('span', 'bar-fill');
+            fill.style.width = `${(n / max) * 100}%`;
+            track.append(fill);
+            return track;
+          })(),
+          h('span', 'bar-n', String(n)),
+        )),
+    );
+  };
+  let i = 0;
   for (const b of res.order) {
+    i++;
     const weight = b.weight ?? 1;
+    running.set(b.target, (running.get(b.target) ?? 0) + weight);
+    if (fast) continue;
     const f = makeFlipCard('voto', {
       title: byId(game, b.target).name,
-      subtitle: `voto di ${byId(game, b.voter).name}${weight === 2 ? ' · 🗡×2' : ''}`,
+      subtitle: weight === 2 ? '🗡 voto doppio' : '',
     });
-    row.append(f.el);
-    await sleep(500);
+    slot.replaceChildren(f.el);
+    who.textContent = `Voto ${i} di ${ballots.length}: ${byId(game, b.voter).name} mostra la lavagnetta…`;
+    await sleep(550);
     f.flip();
     sfxHeart();
-    running.set(b.target, (running.get(b.target) ?? 0) + weight);
-    tallyEl.replaceChildren(
-      ...[...running.entries()].sort((a, b2) => b2[1] - a[1]).map(([id, n]) => h('span', 'chip', `${byId(game, id).name}: ${n}`)),
-    );
-    await sleep(900);
+    drawTally(b.target);
+    await sleep(1000);
   }
-  next.hidden = false;
+  drawTally();
+  who.textContent = `${total} voti contati.`;
+  skip.remove();
+  next.disabled = false;
   await clicked(next);
   return res.leaders;
 }
@@ -709,7 +796,7 @@ async function roundTable(): Promise<Player> {
   msg.append(h('p', `big ${out.role === 'traditore' ? 'red' : ''}`,
     out.role === 'traditore' ? 'Era un Traditore!' : 'Era un Fedele.'));
   const next = button('Continua');
-  msg.append(next);
+  act(next);
   await clicked(next);
   return out;
 }
@@ -878,7 +965,7 @@ async function morningPhase(m: MorningResult, suspicions: Record<number, number>
     text.append(h('p', 'hint', WHISPER_LINE), h('p', 'big', byId(game, whispers.ids[0]).name));
   }
   const next = button('Continua');
-  text.append(next);
+  act(next);
   await clicked(next);
   game.round++;
 }
@@ -939,8 +1026,11 @@ async function endScreen(winner: Exclude<Winner, null>) {
       title: p.name.toUpperCase(),
       subtitle: p.alive ? (p.wasRecruited ? 'reclutato · in gioco' : 'in gioco') : p.fate === 'bandito' ? 'bandito' : 'assassinato',
     });
-    if (!p.alive) f.el.classList.add('out');
-    cards.append(f.el);
+    const fate = p.alive ? (p.wasRecruited ? 'reclutato' : 'in gioco') : p.fate === 'bandito' ? 'bandito' : 'ucciso';
+    const item = h('div', `final-item ${p.alive ? '' : 'out'}`, f.el,
+      h('span', `final-name ${p.role === 'traditore' ? 'red' : ''}`, p.name),
+      h('span', 'final-fate', fate));
+    cards.append(item);
     await sleep(250);
     f.flip();
     sfxFlip();
