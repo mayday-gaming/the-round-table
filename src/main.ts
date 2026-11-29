@@ -4,17 +4,18 @@ import {
   checkWinner, isFinal, resolveMission, tallyVotes, banish, nightMode, traitorsTarget,
   resolveMurder, resolveRecruit, topSuspects, finalOutcome, nextMission, defaultTraitors,
   shuffle, pick, MIN_PLAYERS, MAX_PLAYERS, Winner, MorningResult, squadSize, nextLeader, record, lanternCheck, drawEvent, mirrorReveal, giveWitness, addLastWords,
+  MissionResult, resolveMissionCustom, ropeBreak, makeBoats, witnessPairs,
 } from './game';
 import {
   botMissionPlay, botSuspicionPick, botBallot, botMurderPick, botAcceptsRecruit, botEndVote,
   learnFromVote, learnFromWhispers, learnFromMurder, botIntuition, botSquad, learnFromMission,
   botLantern, botAnswer, evidence, Question, botQuality, learnFromMirror, learnFromLastWords,
   botLastWordsTarget, diaryTarget, botOpinion, reactToAccusation, botDefense, botPollVote, replyToBot,
-  HumanReply, reputation, stars, credibilityWeight,
+  HumanReply, reputation, stars, credibilityWeight, botRiddle, botWitness, botWitnessClaim, learnFromClaim,
 } from './bots';
 import {
   MISSIONS, MURDER_LINES, SHIELD_LINES, WHISPER_LINE, BOT_NAMES, BOT_TALK, EVENTS, LAST_WORDS_BOT,
-  DIARY_LINES, BOT_REPLY, VOTE_REACTIONS,
+  DIARY_LINES, BOT_REPLY, VOTE_REACTIONS, RIDDLES, RUNES, MISSION_KIND_LABEL,
 } from './data';
 import { makeFlipCard, makeCard, CardKind } from './cards';
 import { startBackground } from './bg';
@@ -531,11 +532,12 @@ async function missionPhase() {
     card.el,
     h('div', 'facts',
       h('span', '', `Oro: +${m.gold} €`),
-      h('span', '', `Sabotaggio: −${m.sabotage} €`),
+      m.sabotage ? h('span', '', `Sabotaggio: −${m.sabotage} €`) : h('span', '', 'Niente carte: conta la prova'),
       h('span', '', `Premio: ${rewardName}`),
-      h('span', '', m.maxSabotage === 0 ? 'Fallisce con 1 sabotaggio' : `Fallisce con ${m.maxSabotage + 1} sabotaggi`),
+      h('span', '', m.maxSabotage === 0 ? 'Fallisce con 1 errore' : `Fallisce con ${m.maxSabotage + 1} errori`),
     ),
-    h('p', 'story', `Capo missione: ${leader.name}. Sceglie ${size} persone (sé compreso). Solo loro giocheranno le carte: se c'è un sabotaggio, il colpevole è tra loro.`),
+    h('p', 'kind-label', MISSION_KIND_LABEL[m.kind]),
+    h('p', 'story', `Capo missione: ${leader.name}. Sceglie ${size} persone (sé compreso).`),
     go,
   );
   await sleep(300);
@@ -562,13 +564,22 @@ async function missionPhase() {
   );
   await clicked(ok);
 
+  const res = await runMission(m, squad);
+  record(game).mission!.leader = leader.id;
+  void res;
+}
+
+// ---------- Le prove ----------
+
+/** Raccoglie le carte Oro/Sabotaggio della squadra (in ordine). */
+async function collectCards(m: Mission, order: number[], timing: boolean, note?: (p: Player) => HTMLElement | null) {
   const plays: Record<number, MissionPlay> = {};
   const quality: Record<number, number> = {};
-  for (const id of squad) {
+  for (const id of order) {
     const p = byId(game, id);
     if (p.isBot) {
-      plays[p.id] = botMissionPlay(game, p, rng, squad);
-      quality[p.id] = botQuality(p, rng);
+      plays[p.id] = botMissionPlay(game, p, rng, order);
+      quality[p.id] = timing ? botQuality(p, rng) : 1;
       continue;
     }
     await passTo(p, 'Gioca la tua carta missione.');
@@ -576,50 +587,266 @@ async function missionPhase() {
       { value: 'oro', kind: 'oro' },
       { value: 'sabotaggio', kind: 'sabotaggio', disabled: p.role !== 'traditore' },
     ]);
-    render(heading(p.name, m.name), h('p', 'hint', 'Scegli una carta. Nessuno saprà cosa hai giocato.'), choice.el);
+    render(heading(p.name, m.name), note?.(p) ?? null, h('p', 'hint', 'Scegli una carta. Nessuno la vedrà direttamente.'), choice.el);
     plays[p.id] = await choice.done;
-    if (plays[p.id] === 'oro') quality[p.id] = await timingGame(p, m);
+    quality[p.id] = timing && plays[p.id] === 'oro' ? await timingGame(p, m) : 1;
   }
+  return { plays, quality };
+}
 
-  const res = resolveMission(game, m, plays, rng, quality);
-  record(game).mission!.leader = leader.id;
-  learnFromMission(game, squad, res.sabotages);
-  // rivelazione delle carte, mescolate
-  const deck: MissionPlay[] = shuffle([
-    ...Array(res.golds).fill('oro'),
-    ...Array(res.sabotages).fill('sabotaggio'),
-  ], rng);
-  const row = h('div', 'card-row reveal-row');
-  const flips = deck.map((k) => makeFlipCard(k as CardKind));
-  flips.forEach((f) => row.append(f.el));
+const names = (ids: number[]) => ids.map(nm).join(', ');
+
+/** Schermata finale comune: soldi, esito, premio. */
+async function missionOutcome(m: Mission, res: MissionResult, title: string, reveal: HTMLElement[], lines: (HTMLElement | null)[]) {
   const result = h('div', 'result');
-  render(heading('Le carte della missione', 'Mescolate, poi girate una a una.'), row, result);
-  await sleep(600);
-  for (let i = 0; i < flips.length; i++) {
-    flips[i].flip();
-    if (deck[i] === 'oro') sfxCoin();
-    else sfxHeart();
-    await sleep(deck.length > 8 ? 380 : 550);
-  }
-  await sleep(400);
+  render(heading(title, m.name), ...reveal, result);
+  await sleep(500);
   const delta = res.delta >= 0 ? `+${res.delta.toLocaleString('it-IT')}` : res.delta.toLocaleString('it-IT');
-  const maxGold = res.golds * m.gold;
-  const gotGold = res.delta + res.sabotages * m.sabotage;
-  const pct = maxGold ? Math.round((gotGold / maxGold) * 100) : 0;
   result.append(
     h('p', `big ${res.sabotages ? 'red' : 'gold'}`, `${delta} €`),
-    ...(res.golds ? [h('p', `hint ${pct < 60 ? 'red' : ''}`, `Oro raccolto: ${pct}% del possibile${pct < 60 ? ' — mani tremanti… o qualcuno ha sbagliato apposta?' : ''}`)] : []),
-    h('p', 'story', res.sabotages
-      ? `${res.sabotages} ${res.sabotages === 1 ? 'sabotaggio' : 'sabotaggi'}. Il colpevole è tra: ${squad.map((id) => byId(game, id).name).join(', ')}.`
-      : `Nessun sabotaggio da ${squad.map((id) => byId(game, id).name).join(', ')}. Tutti puliti… o i Traditori aspettano.`),
-    h('p', 'story', res.success && res.rewardTo !== null
-      ? `Missione riuscita: ${{ scudo: 'uno Scudo', pugnale: 'un Pugnale', lanterna: 'una Lanterna' }[m.reward]} è stato consegnato in segreto a chi ha dato oro.`
-      : res.success ? 'Missione riuscita, ma nessun premio da assegnare.' : 'Missione fallita: nessun premio stavolta.'),
+    ...lines.filter((x): x is HTMLElement => !!x),
+    h('p', 'hint', res.success && res.rewardTo !== null
+      ? `Riuscita: ${{ scudo: 'uno Scudo', pugnale: 'un Pugnale', lanterna: 'una Lanterna' }[m.reward]} va in segreto a qualcuno che non ha fallito.`
+      : res.success ? 'Missione riuscita, ma nessun premio da assegnare.' : 'Missione fallita: nessun premio.'),
   );
   updateStatus();
+  refit();
   const next = button('Al Tavolo Rotondo');
   act(next);
   await clicked(next);
+}
+
+async function runMission(m: Mission, squad: number[]): Promise<MissionResult> {
+  switch (m.kind) {
+    case 'catena': return missionChain(m, squad);
+    case 'coppie': return missionBoats(m, squad);
+    case 'enigma': return missionRiddles(m, squad);
+    case 'memoria': return missionMemory(m, squad);
+    case 'testimoni': return missionWitness(m, squad);
+    default: return missionTiming(m, squad);
+  }
+}
+
+/** Mostra le carte mescolate (risultato anonimo). */
+async function shuffledDeck(res: MissionResult): Promise<HTMLElement> {
+  const deck: MissionPlay[] = shuffle([...Array(res.golds).fill('oro'), ...Array(res.sabotages).fill('sabotaggio')], rng);
+  const row = h('div', 'card-row reveal-row');
+  const flips = deck.map((k) => makeFlipCard(k as CardKind));
+  flips.forEach((f) => row.append(f.el));
+  void (async () => {
+    await sleep(500);
+    for (let i = 0; i < flips.length; i++) {
+      flips[i].flip();
+      if (deck[i] === 'oro') sfxCoin();
+      else sfxHeart();
+      await sleep(deck.length > 8 ? 300 : 420);
+    }
+  })();
+  return row;
+}
+
+async function missionTiming(m: Mission, squad: number[]): Promise<MissionResult> {
+  const { plays, quality } = await collectCards(m, squad, true);
+  const res = resolveMission(game, m, plays, rng, quality);
+  learnFromMission(game, squad, res.sabotages);
+  const maxGold = res.golds * m.gold;
+  const got = res.delta + res.sabotages * m.sabotage;
+  const pct = maxGold ? Math.round((got / maxGold) * 100) : 0;
+  await missionOutcome(m, res, 'Le carte, mescolate', [await shuffledDeck(res)], [
+    res.golds ? h('p', `hint ${pct < 60 ? 'red' : ''}`, `Oro raccolto: ${pct}% del possibile${pct < 60 ? ' — mani tremanti… o qualcuno ha sbagliato apposta?' : ''}`) : null,
+    h('p', 'story', res.sabotages ? `${res.sabotages} ${res.sabotages === 1 ? 'sabotaggio' : 'sabotaggi'} tra: ${names(squad)}.` : `Nessun sabotaggio da ${names(squad)}.`),
+  ]);
+  return res;
+}
+
+async function missionChain(m: Mission, squad: number[]): Promise<MissionResult> {
+  const order = shuffle(squad, rng);
+  const go = button('Si parte');
+  render(heading('Ordine di passaggio', m.name), h('ol', 'order-list', ...order.map((id) => h('li', '', nm(id)))),
+    h('p', 'hint', 'Il primo sabotaggio spezza la corda: si saprà in quale tratto di tre persone.'), go);
+  await clicked(go);
+  const { plays } = await collectCards(m, order, false);
+  const brk = ropeBreak(order, plays, rng);
+  const contrib: Record<number, { value: number; fail: boolean; penalized?: boolean }> = {};
+  order.forEach((id, i) => {
+    const sab = plays[id] === 'sabotaggio';
+    contrib[id] = { value: brk && i >= brk.at ? 0 : 1, fail: sab, penalized: sab };
+  });
+  const span = brk ? order.slice(brk.from, brk.to + 1) : [];
+  const flags = brk ? [{ ids: span, why: `era nel tratto di corda spezzato di "${m.name}"`, weight: 1.5 }] : [];
+  const res = resolveMissionCustom(game, m, order, contrib, rng, flags, brk ? [`Corda spezzata tra ${names(span)}`] : []);
+  learnFromMission(game, order, res.sabotages, flags);
+  const rope = h('div', 'rope', ...order.map((id, i) => {
+    const inSpan = brk && i >= brk.from && i <= brk.to;
+    const after = brk && i > brk.to;
+    return h('div', `knot ${inSpan ? 'broken' : after ? 'lost' : 'ok'}`, h('span', 'knot-n', String(i + 1)), h('span', '', nm(id)));
+  }));
+  await missionOutcome(m, res, 'La corda', [rope], [
+    h('p', `story ${brk ? 'red' : ''}`, brk ? `La corda si è spezzata nel tratto di ${names(span)}. Il primo sabotatore è uno di loro.` : 'La corda ha tenuto fino in fondo!'),
+    brk && res.sabotages > 1 ? h('p', 'hint', `In totale ${res.sabotages} sabotaggi.`) : null,
+  ]);
+  return res;
+}
+
+async function missionBoats(m: Mission, squad: number[]): Promise<MissionResult> {
+  const boats = makeBoats(squad, rng);
+  const go = button('Ai remi');
+  render(heading('Le barche', m.name), h('div', 'boat-list', ...boats.map((b, i) => h('div', 'boat', `⛵ ${i + 1}: ${names(b)}`))),
+    h('p', 'hint', 'Ogni barca arriva o affonda: si saprà quale.'), go);
+  await clicked(go);
+  const { plays } = await collectCards(m, squad, false, (p) => {
+    const b = boats.find((x) => x.includes(p.id))!;
+    return h('p', 'story', `Sei in barca con ${names(b.filter((x) => x !== p.id))}.`);
+  });
+  const contrib: Record<number, { value: number; fail: boolean; penalized?: boolean }> = {};
+  for (const id of squad) contrib[id] = { value: plays[id] === 'sabotaggio' ? 0 : 1, fail: plays[id] === 'sabotaggio', penalized: true };
+  const flags = boats
+    .map((b) => ({ b, n: b.filter((id) => plays[id] === 'sabotaggio').length }))
+    .filter((x) => x.n)
+    .map(({ b, n }) => ({ ids: b, why: `era sulla barca affondata di "${m.name}"`, weight: (1.8 * n) / b.length }));
+  const res = resolveMissionCustom(game, m, squad, contrib, rng, flags);
+  learnFromMission(game, squad, res.sabotages, flags);
+  const list = h('div', 'boat-list', ...boats.map((b, i) => {
+    const n = b.filter((id) => plays[id] === 'sabotaggio').length;
+    return h('div', `boat ${n ? 'sunk' : 'safe'}`, `⛵ ${i + 1}: ${names(b)}`, h('b', '', n ? ` — affondata${n > 1 ? ` (${n})` : ''}` : ' — arrivata'));
+  }));
+  await missionOutcome(m, res, 'Le barche', [list], [
+    h('p', 'story', flags.length ? 'Su ogni barca affondata c\'è almeno un Traditore.' : 'Tutte le barche sono arrivate.'),
+  ]);
+  return res;
+}
+
+async function missionRiddles(m: Mission, squad: number[]): Promise<MissionResult> {
+  const pool = shuffle(RIDDLES, rng);
+  const answers: { id: number; q: string; given: string; ok: boolean }[] = [];
+  for (const [i, id] of squad.entries()) {
+    const [q, right, w1, w2] = pool[i % pool.length];
+    const p = byId(game, id);
+    if (p.isBot) {
+      const ok = botRiddle(p, rng);
+      answers.push({ id, q, given: ok ? right : pick([w1, w2], rng), ok });
+      continue;
+    }
+    await passTo(p, 'Il tuo indovinello.');
+    const given = await new Promise<string>((resolve) => {
+      const list = h('div', 'opt-list');
+      for (const o of shuffle([right, w1, w2], rng)) {
+        const b = button(o, 'opt');
+        b.addEventListener('click', () => resolve(o), { once: true });
+        list.append(b);
+      }
+      render(heading(p.name, m.name), h('p', 'riddle', `«${q}»`), list,
+        p.role === 'traditore' ? h('p', 'hint red', 'Puoi sbagliare apposta… ma la risposta sarà letta davanti a tutti.') : h('p', 'hint', 'La tua risposta sarà letta davanti a tutti.'));
+    });
+    answers.push({ id, q, given, ok: given === right });
+  }
+  const contrib: Record<number, { value: number; fail: boolean }> = {};
+  for (const a of answers) contrib[a.id] = { value: a.ok ? 1 : 0, fail: !a.ok };
+  const flags = answers.filter((a) => !a.ok).map((a) => ({ ids: [a.id], why: `ha sbagliato l'indovinello di "${m.name}"`, weight: 0.9 }));
+  const res = resolveMissionCustom(game, m, squad, contrib, rng, flags);
+  learnFromMission(game, squad, res.sabotages, flags);
+  const list = h('div', 'answers', ...answers.map((a) => h('div', `answer ${a.ok ? 'ok' : 'ko'}`,
+    h('b', '', `${a.ok ? '✔' : '✖'} ${nm(a.id)}`), h('span', '', `«${a.q}» → ${a.given}`))));
+  await missionOutcome(m, res, 'Le risposte', [list], [
+    h('p', 'story', flags.length ? 'Sbagliare capita… ma a volte è voluto.' : 'Tutte giuste!'),
+  ]);
+  return res;
+}
+
+function memoryGame(p: Player, m: Mission): Promise<number> {
+  return new Promise((resolve) => {
+    const seq = Array.from({ length: 5 }, () => pick(RUNES, rng));
+    const show = h('div', 'runes', ...seq.map((r) => h('span', 'rune', r)));
+    const info = h('p', 'story', 'Memorizza la sequenza…');
+    render(heading(p.name, m.name), info, show,
+      p.role === 'traditore' ? h('p', 'hint red', 'Puoi sbagliare apposta… ma il punteggio sarà pubblico.') : h('p', 'hint', 'Il tuo punteggio sarà pubblico.'));
+    setTimeout(() => {
+      const typed: string[] = [];
+      const slots = h('div', 'runes', ...seq.map(() => h('span', 'rune empty', '·')));
+      const pad = h('div', 'rune-pad', ...RUNES.map((r) => {
+        const b = button(r, 'rune-btn');
+        b.addEventListener('click', () => {
+          if (typed.length >= seq.length) return;
+          typed.push(r);
+          const slot = slots.children[typed.length - 1] as HTMLElement;
+          slot.textContent = r;
+          slot.classList.remove('empty');
+          sfxFlip();
+          if (typed.length === seq.length) {
+            const score = typed.filter((t, i) => t === seq[i]).length / seq.length;
+            info.textContent = `Punteggio: ${Math.round(score * 5)}/5`;
+            info.className = `big ${score >= 0.8 ? 'gold' : score < 0.5 ? 'red' : ''}`;
+            setTimeout(() => resolve(score), 1100);
+          }
+        });
+        return b;
+      }));
+      info.textContent = 'Ripeti la sequenza:';
+      show.replaceWith(slots);
+      slots.after(pad);
+      refit();
+    }, 2600);
+  });
+}
+
+async function missionMemory(m: Mission, squad: number[]): Promise<MissionResult> {
+  const scores: Record<number, number> = {};
+  for (const id of squad) {
+    const p = byId(game, id);
+    if (p.isBot) {
+      scores[id] = Math.round(botQuality(p, rng) * 5) / 5;
+      continue;
+    }
+    await passTo(p, 'La prova di memoria.');
+    scores[id] = await memoryGame(p, m);
+  }
+  const contrib: Record<number, { value: number; fail: boolean }> = {};
+  for (const id of squad) contrib[id] = { value: scores[id], fail: scores[id] < 0.5 };
+  const flags = squad.filter((id) => scores[id] < 0.5).map((id) => ({ ids: [id], why: `ha fatto ${Math.round(scores[id] * 5)}/5 alla prova di memoria`, weight: 0.8 }));
+  const res = resolveMissionCustom(game, m, squad, contrib, rng, flags);
+  learnFromMission(game, squad, res.sabotages, flags);
+  const bars = h('div', 'tally-bars', ...squad.slice().sort((a, b) => scores[b] - scores[a]).map((id) => {
+    const track = h('span', 'bar-track');
+    const fill = h('span', 'bar-fill');
+    fill.style.width = `${scores[id] * 100}%`;
+    track.append(fill);
+    return h('div', `bar-row ${scores[id] < 0.5 ? 'hit' : ''}`, h('span', 'bar-name', nm(id)), track, h('span', 'bar-n', `${Math.round(scores[id] * 5)}`));
+  }));
+  await missionOutcome(m, res, 'I punteggi', [bars], [
+    h('p', 'story', flags.length ? `Sotto la metà: ${names(flags.map((f) => f.ids[0]))}. Distrazione… o calcolo?` : 'Memorie di ferro, tutti sopra la metà.'),
+  ]);
+  return res;
+}
+
+async function missionWitness(m: Mission, squad: number[]): Promise<MissionResult> {
+  const { plays } = await collectCards(m, squad, false);
+  const res = resolveMission(game, m, plays, rng);
+  learnFromMission(game, squad, res.sabotages);
+  const pairs = witnessPairs(squad, rng);
+  // i bot ricordano subito quello che hanno visto
+  for (const id of squad) {
+    const p = byId(game, id);
+    if (p.isBot) botWitness(game, p, pairs[id], plays[pairs[id]] === 'sabotaggio' && byId(game, pairs[id]).role === 'traditore' ? 'sabotaggio' : 'oro');
+  }
+  await missionOutcome(m, res, 'Le carte, mescolate', [await shuffledDeck(res)], [
+    h('p', 'story', res.sabotages ? `${res.sabotages} ${res.sabotages === 1 ? 'sabotaggio' : 'sabotaggi'} tra: ${names(squad)}.` : `Nessun sabotaggio da ${names(squad)}.`),
+    h('p', 'hint', 'Ora ognuno della squadra vedrà in segreto la carta di un compagno. Poi potrà dirlo al tavolo… o mentire.'),
+  ]);
+  for (const id of squad) {
+    const p = byId(game, id);
+    if (p.isBot) continue;
+    const seen: MissionPlay = plays[pairs[id]] === 'sabotaggio' && byId(game, pairs[id]).role === 'traditore' ? 'sabotaggio' : 'oro';
+    game.witness = [...(game.witness ?? []), { round: game.round, by: id, target: pairs[id], seen }];
+    await passTo(p, 'Hai visto qualcosa.');
+    const card = makeFlipCard(seen, { subtitle: `carta di ${nm(pairs[id])}` });
+    render(heading(p.name, 'Testimone'), card.el, h('p', 'story', `Hai visto la carta di ${nm(pairs[id])}.`),
+      h('p', 'hint', 'Al Tavolo puoi dirlo con «Accusa» o «Difendi», oppure tacere. Solo tu sai la verità.'));
+    await sleep(350);
+    card.flip();
+    sfxFlip();
+    await privateDone();
+  }
+  return res;
 }
 
 /**
@@ -682,6 +909,7 @@ interface ChatLine {
   speaker: Player;
   text: string;
   target?: Player;
+  claim?: { target: number; claim: MissionPlay };
 }
 
 /**
@@ -694,6 +922,18 @@ function botChatter(): ChatLine[] {
   const lines: ChatLine[] = [];
   let lastAccuser: Player | null = null;
   let lastTarget: Player | null = null;
+  // prima le testimonianze: chi ha visto una carta lo dice (o mente)
+  for (const b of shuffle(bots, rng)) {
+    const c = botWitnessClaim(game, b, rng);
+    if (!c) continue;
+    const t = byId(game, c.target);
+    lines.push({
+      speaker: b,
+      text: c.claim === 'sabotaggio' ? `Ho visto la carta di ${t.name}: era SABOTAGGIO. Lo giuro.` : `Ho visto la carta di ${t.name}: era oro. ${t.name} è pulito.`,
+      target: c.claim === 'sabotaggio' ? t : undefined,
+      claim: c,
+    });
+  }
   const n = Math.min(10, 3 + bots.length);
   for (let i = 0; i < n; i++) {
     if (lastTarget?.isBot && lastAccuser && rng() < 0.55) {
@@ -840,7 +1080,8 @@ interface TableState {
 
 /** Bolla di un bot che accusa un umano: l'umano può rispondere. */
 function chatLine(t: TableState, line: ChatLine) {
-  const el = bubble(line.speaker, `«${line.text}»`);
+  if (line.claim) learnFromClaim(game, line.speaker, line.claim.target, line.claim.claim);
+  const el = bubble(line.speaker, `«${line.text}»`, line.claim ? 'witness' : '');
   const tgt = line.target;
   if (tgt && !tgt.isBot && tgt.alive && line.speaker.isBot) {
     const row = h('div', 'reply-row', h('span', 'hint', `${tgt.name}, rispondi:`));
@@ -904,13 +1145,28 @@ async function doAccuse(t: TableState) {
   const target = await sheetPick(sh, `${by.name}, chi accusi?`, alive(game).filter((p) => p.id !== by.id));
   if (!target) return;
   const ev = evidence(game, target.id);
+  const saw = (game.witness ?? []).some((w) => w.by === by.id && w.target === target.id && game.round - w.round <= 1);
+  const SAW = 'WITNESS';
   const reason = await sheetOptions(sh, `Perché accusi ${target.name}?`, [
+    ...(saw ? [{ value: SAW, label: `Ho visto la sua carta: era SABOTAGGIO`, cls: 'proof' }] : []),
     ...ev.slice(0, 4).map((e) => ({ value: e, label: `${target.name} ${e}`, cls: 'proof' })),
     { value: '', label: 'È una sensazione', cls: '' },
   ]);
   if (reason === null) return;
   sh.close();
   t.accusations.set(by.id, used + 1);
+  if (reason === 'WITNESS') {
+    const r0 = record(game);
+    r0.accusations = [...(r0.accusations ?? []), { by: by.id, target: target.id, reason: 'dice di aver visto la sua carta sabotaggio' }];
+    say(t.chat, bubble(by, `Nella prova ho visto la carta di ${target.name}: era SABOTAGGIO.`, 'accuse witness'));
+    learnFromClaim(game, by, target.id, 'sabotaggio');
+    reactToAccusation(game, by, target, true);
+    if (target.isBot) {
+      await sleep(900);
+      say(t.chat, bubble(target, `«${pick(['Bugiardo! Ho giocato oro!', 'Chi ha visto cosa? È la tua parola contro la mia.', 'Allora sei tu il Traditore, se menti così.'], rng)}»`));
+    }
+    return;
+  }
   const r = record(game);
   r.accusations = [...(r.accusations ?? []), { by: by.id, target: target.id, reason }];
   say(t.chat, bubble(by, reason ? `Accuso ${target.name}: ${reason}.` : `Accuso ${target.name}. Non ho prove, ma il mio istinto non sbaglia.`, 'accuse'));
@@ -929,6 +1185,34 @@ async function doAccuse(t: TableState) {
   const others = alive(game).filter((p) => p.isBot && p.id !== target.id);
   if (others.length && rng() < 0.6) {
     await sleep(1100);
+    const o = pick(others, rng);
+    say(t.chat, bubble(o, `«${botOpinion(game, o, target, rng)}»`));
+  }
+}
+
+async function doDefend(t: TableState) {
+  const sh = openSheet('Difendi');
+  const by = await whoSpeaks(sh, 'difende');
+  if (!by) return;
+  const target = await sheetPick(sh, `${by.name}, chi difendi?`, alive(game).filter((p) => p.id !== by.id));
+  if (!target) return;
+  const saw = (game.witness ?? []).some((w) => w.by === by.id && w.target === target.id && game.round - w.round <= 1);
+  const why = await sheetOptions(sh, `Perché ti fidi di ${target.name}?`, [
+    ...(saw ? [{ value: 'saw', label: 'Ho visto la sua carta: era Oro', cls: 'proof' }] : []),
+    ...reputation(game, target.id).plus.slice(0, 2).map((e) => ({ value: e, label: `${target.name} ${e}`, cls: '' })),
+    { value: '', label: 'Mi fido e basta', cls: '' },
+  ]);
+  if (why === null) return;
+  sh.close();
+  const text = why === 'saw' ? `Ho visto la carta di ${target.name}: era oro. Lasciatelo stare.` : why ? `Difendo ${target.name}: ${why}.` : `Io di ${target.name} mi fido.`;
+  say(t.chat, bubble(by, text, why === 'saw' ? 'witness' : ''));
+  // difendere qualcuno lega i destini: se si rivela Traditore, la tua credibilità crolla
+  if (why === 'saw') learnFromClaim(game, by, target.id, 'oro');
+  const r = record(game);
+  r.defenses = [...(r.defenses ?? []), { by: by.id, target: target.id }];
+  const others = alive(game).filter((p) => p.isBot && p.id !== target.id && p.id !== by.id);
+  if (others.length && rng() < 0.5) {
+    await sleep(1000);
     const o = pick(others, rng);
     say(t.chat, bubble(o, `«${botOpinion(game, o, target, rng)}»`));
   }
@@ -999,7 +1283,9 @@ async function discussion() {
   const qBtn = button('', 'tool');
   const aBtn = button('', 'tool');
   const pBtn = button('', 'tool');
+  const dBtn = button('', 'tool');
   t.counters = () => {
+    dBtn.replaceChildren(h('span', 'tool-ico', '🛡'), h('span', '', 'Difendi'));
     qBtn.replaceChildren(h('span', 'tool-ico', '🔍'), h('span', '', 'Interroga'), h('small', '', String(t.questions)));
     aBtn.replaceChildren(h('span', 'tool-ico', '☝'), h('span', '', 'Accusa'));
     pBtn.replaceChildren(h('span', 'tool-ico', '✋'), h('span', '', 'Sondaggio'), h('small', '', String(t.polls)));
@@ -1018,12 +1304,13 @@ async function discussion() {
   qBtn.addEventListener('click', guard(doInterrogate));
   aBtn.addEventListener('click', guard(doAccuse));
   pBtn.addEventListener('click', guard(doPoll));
+  dBtn.addEventListener('click', guard(doDefend));
 
   const scr = render(
     h('div', 'table-head', h('h1', '', 'Tavolo Rotondo'), discussionSeconds ? h('div', 'timer-box', timer, plus) : null),
     dayBrief(),
     chat,
-    h('div', 'tool-row', qBtn, aBtn, pBtn),
+    h('div', 'tool-row', qBtn, aBtn, dBtn, pBtn),
     go,
   );
   scr.classList.add('table');

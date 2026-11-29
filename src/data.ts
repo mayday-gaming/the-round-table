@@ -1,17 +1,56 @@
 import type { Mission } from './game';
 
 export const MISSIONS: Mission[] = [
-  { id: 'ponte', name: 'Il Ponte di Corda', flavor: 'Attraversate la gola trasportando lo scrigno. Ogni mano conta.', gold: 1000, sabotage: 1500, maxSabotage: 0, reward: 'scudo' },
-  { id: 'cripta', name: 'La Cripta dei Conti', flavor: 'Nel buio, contate le monete senza perderne una.', gold: 800, sabotage: 1200, maxSabotage: 1, reward: 'pugnale' },
-  { id: 'lago', name: 'Le Barche sul Lago', flavor: 'Remate insieme nella nebbia fino all\'isola.', gold: 1200, sabotage: 2000, maxSabotage: 0, reward: 'scudo' },
-  { id: 'bosco', name: 'Il Bosco delle Lanterne', flavor: 'Accendete le lanterne prima che si alzi il vento.', gold: 900, sabotage: 1000, maxSabotage: 1, reward: 'lanterna' },
-  { id: 'torre', name: 'La Torre dell\'Orologio', flavor: 'Rimettete in moto gli ingranaggi prima del rintocco.', gold: 1000, sabotage: 1800, maxSabotage: 0, reward: 'pugnale' },
-  { id: 'cantina', name: 'La Cantina del Laird', flavor: 'Scegliete le botti giuste. Una sola sbagliata e il vino è aceto.', gold: 700, sabotage: 1400, maxSabotage: 1, reward: 'lanterna' },
-  { id: 'sepolti', name: 'I Sepolti Vivi', flavor: 'Le bare sono chiuse. Fidatevi di chi vi guida da fuori.', gold: 1500, sabotage: 2500, maxSabotage: 0, reward: 'scudo' },
-  { id: 'mercato', name: 'Il Mercato di Mezzanotte', flavor: 'Contrattate col mercante cieco. Lui sente le bugie.', gold: 1100, sabotage: 1500, maxSabotage: 1, reward: 'pugnale' },
-  { id: 'scacchi', name: 'Gli Scacchi Viventi', flavor: 'Siete i pezzi sulla scacchiera. Chi muove contro di voi?', gold: 1000, sabotage: 1600, maxSabotage: 0, reward: 'scudo' },
-  { id: 'faro', name: 'Il Faro Spento', flavor: 'Portate l\'olio fino in cima prima che la nave si schianti.', gold: 1300, sabotage: 2000, maxSabotage: 1, reward: 'lanterna' },
+  // lancetta: precisione, risultato anonimo
+  { id: 'torre', kind: 'lancetta', name: "La Torre dell'Orologio", flavor: 'Fermate gli ingranaggi al momento giusto. Ognuno la sua lancetta.', gold: 1000, sabotage: 1800, maxSabotage: 0, reward: 'pugnale' },
+  { id: 'faro', kind: 'lancetta', name: 'Il Faro Spento', flavor: "Versate l'olio nella lampada senza sprecarne una goccia.", gold: 1300, sabotage: 2000, maxSabotage: 1, reward: 'lanterna' },
+  // catena: in ordine, il tratto spezzato restringe i sospetti
+  { id: 'ponte', kind: 'catena', name: 'Il Ponte di Corda', flavor: "Attraversate la gola uno dopo l'altro. Se qualcuno taglia la corda, si spezza in quel tratto.", gold: 1000, sabotage: 1500, maxSabotage: 0, reward: 'scudo' },
+  { id: 'scacchi', kind: 'catena', name: 'Gli Scacchi Viventi', flavor: "Muovete in fila sulla scacchiera. La prima mossa sbagliata fa crollare tutto da lì in poi.", gold: 1100, sabotage: 1600, maxSabotage: 0, reward: 'lanterna' },
+  // coppie: barche separate
+  { id: 'lago', kind: 'coppie', name: 'Le Barche sul Lago', flavor: 'Remate a coppie fino all\'isola. Si saprà quale barca è affondata.', gold: 1200, sabotage: 1800, maxSabotage: 0, reward: 'scudo' },
+  { id: 'sepolti', kind: 'coppie', name: 'I Sepolti Vivi', flavor: 'Chiusi in bara a due a due, guidati da fuori. Quale coppia ha mentito?', gold: 1400, sabotage: 2200, maxSabotage: 0, reward: 'pugnale' },
+  // enigma: risposte pubbliche
+  { id: 'sfinge', kind: 'enigma', name: 'La Sfinge del Giardino', flavor: 'Un indovinello a testa. Le risposte saranno lette ad alta voce.', gold: 900, sabotage: 0, maxSabotage: 1, reward: 'lanterna' },
+  { id: 'biblioteca', kind: 'enigma', name: 'La Biblioteca Proibita', flavor: 'Ogni libro custodisce un indovinello. Chi sbaglia lo fa davanti a tutti.', gold: 1000, sabotage: 0, maxSabotage: 1, reward: 'scudo' },
+  // memoria: punteggi pubblici
+  { id: 'cripta', kind: 'memoria', name: 'La Cripta dei Simboli', flavor: 'Guardate i simboli sulla tomba, poi ripeteteli. I punteggi resteranno incisi.', gold: 900, sabotage: 0, maxSabotage: 1, reward: 'pugnale' },
+  { id: 'bosco', kind: 'memoria', name: 'Il Bosco delle Lanterne', flavor: "Ricordate l'ordine in cui si accendono le lanterne.", gold: 1000, sabotage: 0, maxSabotage: 1, reward: 'lanterna' },
+  // testimoni: ognuno vede la carta di un altro
+  { id: 'cantina', kind: 'testimoni', name: 'La Cantina del Laird', flavor: 'Al buio, ognuno assaggia il bicchiere di un compagno. Saprete chi ha avvelenato il suo?', gold: 800, sabotage: 1500, maxSabotage: 1, reward: 'scudo' },
+  { id: 'mercato', kind: 'testimoni', name: 'Il Mercato di Mezzanotte', flavor: 'Ognuno pedina un compagno tra le bancarelle e vede cosa ha messo nella borsa.', gold: 1100, sabotage: 1500, maxSabotage: 1, reward: 'scudo' },
 ];
+
+export const MISSION_KIND_LABEL: Record<string, string> = {
+  lancetta: 'Prova di precisione · risultato anonimo',
+  catena: 'Prova a catena · si saprà dove si è spezzata',
+  coppie: 'Prova a coppie · si saprà quale barca è affondata',
+  enigma: 'Indovinelli · le risposte sono pubbliche',
+  memoria: 'Prova di memoria · i punteggi sono pubblici',
+  testimoni: 'Testimoni · ognuno vede in segreto la carta di un compagno',
+};
+
+/** Indovinelli popolari: [domanda, risposta giusta, due sbagliate] */
+export const RIDDLES: [string, string, string, string][] = [
+  ['Più ne togli, più diventa grande.', 'Il buco', "L'ombra", 'Il fuoco'],
+  ['Ha i denti ma non morde.', 'Il pettine', 'Il cane', 'Il lupo'],
+  ['Ha le lancette ma non cammina.', "L'orologio", 'La bussola', 'Il calendario'],
+  ['Ha un occhio solo ma non vede.', "L'ago", 'Il ciclope', 'La serratura'],
+  ['Basta nominarlo e si rompe.', 'Il silenzio', 'Il segreto', 'Lo specchio'],
+  ['Ha i tasti ma non apre porte.', 'Il pianoforte', 'La chiave', 'Il forziere'],
+  ['Ti segue di giorno e sparisce col buio.', "L'ombra", 'Il gatto', 'Il sole'],
+  ['Più asciuga, più si bagna.', "L'asciugamano", 'Il sole', 'Il vento'],
+  ['Ha il collo ma non ha la testa.', 'La bottiglia', 'Il cigno', 'La giraffa'],
+  ['Ha le foglie ma non è un albero.', 'Il libro', 'La quercia', 'Il bosco'],
+  ['Corre sempre ma non ha gambe.', 'Il fiume', 'La lumaca', 'Il sasso'],
+  ['Ha la testa e la coda ma non il corpo.', 'La moneta', 'La lucertola', 'Il serpente'],
+  ['Più è fresco, più è caldo.', 'Il pane', 'Il tè', 'Il fuoco'],
+  ['Cade sempre ma non si fa mai male.', 'La pioggia', 'Il vaso', 'Il cavaliere'],
+  ['Ha le ali ma non vola.', 'Il mulino', 'Il falco', 'Il pipistrello'],
+];
+
+export const RUNES = ['⚔', '🛡', '🕯', '🗝', '👑', '🐺'];
+
 
 export const MURDER_LINES = [
   'Al posto della colazione, un biglietto sul cuscino: «Ci dispiace».',

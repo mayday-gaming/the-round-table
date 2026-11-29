@@ -2,12 +2,13 @@ import { describe, it, expect } from 'vitest';
 import {
   squadSize, nextLeader, createGame, alive, aliveTraitors, checkWinner, isFinal, resolveMission, tallyVotes, banish,
   nightMode, traitorsTarget, resolveMurder, resolveRecruit, finalOutcome, nextMission, MissionPlay,
-  drawEvent, mirrorReveal, giveWitness, shuffle, byId,
+  drawEvent, mirrorReveal, giveWitness, shuffle, byId, resolveMissionCustom, ropeBreak, makeBoats, witnessPairs,
 } from './game';
 import {
   botMissionPlay, botBallot, botMurderPick, botAcceptsRecruit, botEndVote, botSuspicionPick,
   learnFromVote, learnFromWhispers, botIntuition, botSquad, learnFromMission, botLantern,
-  botQuality, learnFromMirror, learnFromLastWords, botLastWordsTarget, diaryTarget,
+  botQuality, learnFromMirror, learnFromLastWords, botLastWordsTarget, diaryTarget, botRiddle, botWitness,
+  botWitnessClaim, learnFromClaim,
 } from './bots';
 import { MISSIONS, EVENTS } from './data';
 
@@ -41,10 +42,46 @@ function simulate(n: number, seed: number) {
         plays[id] = botMissionPlay(g, g.players[id], rng, squad);
         q[id] = botQuality(g.players[id], rng);
       }
-      const r = resolveMission(g, m, plays, rng, q);
-      learnFromMission(g, squad, r.sabotages);
+      if (m.kind === 'lancetta' || m.kind === 'testimoni') {
+        const r = resolveMission(g, m, plays, rng, m.kind === 'lancetta' ? q : {});
+        learnFromMission(g, squad, r.sabotages);
+        if (m.kind === 'testimoni') {
+          const pairs = witnessPairs(squad, rng);
+          for (const id of squad) botWitness(g, g.players[id], pairs[id], plays[pairs[id]] === 'sabotaggio' && g.players[pairs[id]].role === 'traditore' ? 'sabotaggio' : 'oro');
+        }
+      } else {
+        const contrib: Record<number, { value: number; fail: boolean; penalized?: boolean }> = {};
+        let flags: { ids: number[]; why: string; weight: number }[] = [];
+        if (m.kind === 'catena') {
+          const brk = ropeBreak(squad, plays, rng);
+          squad.forEach((id, i) => (contrib[id] = { value: brk && i >= brk.at ? 0 : 1, fail: plays[id] === 'sabotaggio' && g.players[id].role === 'traditore', penalized: true }));
+          if (brk) flags = [{ ids: squad.slice(brk.from, brk.to + 1), why: 'x', weight: 1.5 }];
+        } else if (m.kind === 'coppie') {
+          const boats = makeBoats(squad, rng);
+          for (const id of squad) contrib[id] = { value: 1, fail: plays[id] === 'sabotaggio' && g.players[id].role === 'traditore', penalized: true };
+          flags = boats.map((b) => ({ b, n: b.filter((id) => contrib[id].fail).length })).filter((x) => x.n).map(({ b, n }) => ({ ids: b, why: 'x', weight: (1.8 * n) / b.length }));
+        } else if (m.kind === 'enigma') {
+          for (const id of squad) {
+            const ok = botRiddle(g.players[id], rng);
+            contrib[id] = { value: ok ? 1 : 0, fail: !ok };
+            if (!ok) flags.push({ ids: [id], why: 'x', weight: 0.9 });
+          }
+        } else {
+          for (const id of squad) {
+            const sc = Math.round(q[id] * 5) / 5;
+            contrib[id] = { value: sc, fail: sc < 0.5 };
+            if (sc < 0.5) flags.push({ ids: [id], why: 'x', weight: 0.8 });
+          }
+        }
+        const r = resolveMissionCustom(g, m, squad, contrib, rng, flags);
+        learnFromMission(g, squad, r.sabotages, flags);
+      }
     }
     botIntuition(g, rng);
+    for (const b of alive(g)) {
+      const c = botWitnessClaim(g, b, rng);
+      if (c) learnFromClaim(g, b, c.target, c.claim);
+    }
     const cands = alive(g).map((p) => p.id);
     const ballots = alive(g).map((p) => botBallot(g, p, cands, rng));
     const res = tallyVotes(g, ballots, rng);
@@ -136,6 +173,18 @@ describe('Il Tavolo Rotondo', () => {
     expect(reputation(g, f.id).score).toBe(5);
     expect(stars(g, f.id)).toBe('★');
     expect(reputation(g, f2.id).score).toBe(0);
+  });
+
+  it('la corda si spezza nel tratto giusto e le barche sono complete', () => {
+    const order = [5, 2, 7, 1, 3];
+    const brk = ropeBreak(order, { 5: 'oro', 2: 'oro', 7: 'oro', 1: 'sabotaggio', 3: 'oro' })!;
+    expect(brk.at).toBe(3);
+    expect(order.slice(brk.from, brk.to + 1)).toContain(1);
+    expect(brk.to - brk.from).toBe(2);
+    const boats = makeBoats([1, 2, 3, 4, 5], seeded(3));
+    expect(boats.flat().sort()).toEqual([1, 2, 3, 4, 5]);
+    const w = witnessPairs([1, 2, 3, 4], seeded(5));
+    for (const [k, v] of Object.entries(w)) expect(Number(k)).not.toBe(v);
   });
 
   it('il reclutamento converte chi accetta', () => {

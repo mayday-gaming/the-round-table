@@ -1,7 +1,7 @@
 // Cervello dei bot: usano solo informazioni pubbliche (più il proprio ruolo e,
 // se traditori, i compagni). Niente imbrogli.
 import {
-  Game, Player, Rng, MissionPlay, Ballot, Role, alive, aliveFaithful, byId, pick, shuffle,
+  Game, Player, Rng, MissionPlay, Ballot, Role, MissionFlag, alive, aliveFaithful, byId, pick, shuffle,
 } from './game';
 
 
@@ -68,7 +68,16 @@ export function botSquad(g: Game, leader: Player, size: number, rng: Rng): numbe
 }
 
 /** Dopo la missione: i sabotaggi pesano su chi era in squadra. */
-export function learnFromMission(g: Game, squad: number[], sabotages: number) {
+export function learnFromMission(g: Game, squad: number[], sabotages: number, flags?: MissionFlag[]) {
+  if (flags) {
+    // indizi mirati: il tratto di corda, la barca, chi ha sbagliato
+    for (const bot of bots(g)) {
+      if (bot.role !== 'fedele') continue;
+      for (const f of flags) for (const id of f.ids) if (id !== bot.id) bump(g, bot.id, id, f.weight);
+      if (!sabotages) for (const id of squad) if (id !== bot.id) bump(g, bot.id, id, -0.25);
+    }
+    return;
+  }
   for (const bot of bots(g)) {
     if (bot.role !== 'fedele') continue;
     const suspects = squad.filter((id) => id !== bot.id && byId(g, id).alive);
@@ -108,12 +117,18 @@ export function evidence(g: Game, target: number): string[] {
         out.push(lw.kind === 'ucciso' ? `${by.name}, ucciso dai Traditori, sospettava di lui` : `${by.name}, Fedele bandito, l'ha accusato prima di uscire`);
       }
     }
+    for (const d of r.defenses ?? []) {
+      const t = byId(g, d.target);
+      if (d.by === target && !t.alive && t.fate === 'bandito' && t.role === 'traditore') out.push(`aveva difeso ${t.name}, che era un Traditore`);
+    }
     for (const poll of r.polls ?? []) {
       const t = byId(g, poll.target);
       const revealed = !t.alive && t.fate === 'bandito';
       if (revealed && t.role === 'traditore' && poll.no.includes(target)) out.push(`nel sondaggio ha difeso ${t.name}, che era un Traditore`);
     }
-    if (r.mission && r.mission.sabotages && r.mission.squad.includes(target)) {
+    if (r.mission?.flags) {
+      for (const f of r.mission.flags) if (f.ids.includes(target)) out.push(f.why);
+    } else if (r.mission && r.mission.sabotages && r.mission.squad.includes(target)) {
       out.push(`era nella squadra di "${r.mission.name}", che è stata sabotata`);
     }
     if (r.banished && r.votes) {
@@ -141,6 +156,8 @@ export function botAnswer(g: Game, bot: Player, q: Question, rng: Rng): string {
     return line;
   }
   if (q === 'missione') {
+    const c = botWitnessClaim(g, bot, rng);
+    if (c) return `Nella prova ho visto la carta di ${byId(g, c.target).name}: era ${c.claim === 'sabotaggio' ? 'SABOTAGGIO' : 'oro'}.`;
     const last = [...g.history].reverse().find((r) => r.mission);
     if (!last?.mission) return "Non c'è ancora stata nessuna missione.";
     if (!last.mission.squad.includes(bot.id)) return "Non ero nella squadra. Chiedete a chi c'era.";
@@ -260,7 +277,7 @@ export function learnFromMurder(g: Game, victim: number) {
  * piccola probabilità di sentire puzza di bruciato vicino a un vero traditore
  * (e ogni tanto si sbaglia). Senza questo, i bot sarebbero ciechi.
  */
-export function botIntuition(g: Game, rng: Rng, strength = 0.2) {
+export function botIntuition(g: Game, rng: Rng, strength = 0.1) {
   const traitors = alive(g).filter((p) => p.role === 'traditore');
   for (const bot of bots(g)) {
     if (bot.role !== 'fedele' || !traitors.length) continue;
@@ -453,6 +470,12 @@ export function reputation(g: Game, id: number): Reputation {
       if (role === 'traditore') add(a.reason ? 3 : 2.5, `aveva accusato ${n} prima che si scoprisse Traditore`);
       else if (role === 'fedele') add(-1.5, `aveva accusato ${n}, che era Fedele`);
     }
+    for (const d of r.defenses ?? []) {
+      if (d.by !== id) continue;
+      const role = revealedRole(g, d.target);
+      if (role === 'traditore') add(-2.5, `aveva difeso ${byId(g, d.target).name}, che era un Traditore`);
+      else if (role === 'fedele') add(0.5, `aveva difeso ${byId(g, d.target).name}, che era Fedele`);
+    }
     for (const p of r.polls ?? []) {
       const role = revealedRole(g, p.target);
       const n = byId(g, p.target).name;
@@ -462,8 +485,11 @@ export function reputation(g: Game, id: number): Reputation {
       } else if (p.no.includes(id) && role === 'traditore') add(-2, `ha difeso ${n} (Traditore) nel sondaggio`);
     }
     if (r.mission?.squad.includes(id)) {
+      const flagged = r.mission.flags?.filter((f) => f.ids.includes(id)) ?? [];
       if (r.mission.sabotages === 0) add(0.5, `era nella squadra pulita di "${r.mission.name}"`);
-      else add(-0.5, `era nella squadra sabotata di "${r.mission.name}"`);
+      else if (r.mission.flags) {
+        for (const f of flagged) add(f.ids.length === 1 ? -1 : -0.5, f.why);
+      } else add(-0.5, `era nella squadra sabotata di "${r.mission.name}"`);
     }
     if (r.mirror?.id === id && r.mirror.play === 'sabotaggio') add(-6, "lo Specchio l'ha visto sabotare");
   }
@@ -481,4 +507,41 @@ export function stars(g: Game, id: number): string {
 export function credibilityWeight(g: Game, id: number): number {
   const s = reputation(g, id).score;
   return s >= 6 ? 2 : s >= 3 ? 1.6 : s <= -2 ? 0.6 : 1;
+}
+
+// ---------- Prove speciali ----------
+
+/** Enigma: il bot risponde giusto? I traditori a volte sbagliano apposta. */
+export function botRiddle(bot: Player, rng: Rng): boolean {
+  if (bot.role === 'traditore' && rng() < 0.35) return false;
+  return rng() < 0.85;
+}
+
+/** Testimoni: il bot ricorda cosa ha visto (solo lui). */
+export function botWitness(g: Game, bot: Player, target: number, seen: MissionPlay) {
+  g.witness = [...(g.witness ?? []), { round: g.round, by: bot.id, target, seen }];
+  if (bot.role === 'fedele') bump(g, bot.id, target, seen === 'sabotaggio' ? 6 : -1.5);
+}
+
+/**
+ * Cosa dichiara un bot su ciò che ha visto. I Fedeli dicono il vero; i
+ * Traditori coprono i compagni e a volte incastrano un Fedele.
+ */
+export function botWitnessClaim(g: Game, bot: Player, rng: Rng): { target: number; claim: MissionPlay } | null {
+  const w = [...(g.witness ?? [])].reverse().find((x) => x.by === bot.id && g.round - x.round <= 1);
+  if (!w || !byId(g, w.target).alive) return null;
+  if (bot.role === 'fedele') return { target: w.target, claim: w.seen };
+  const t = byId(g, w.target);
+  if (t.role === 'traditore') return { target: w.target, claim: 'oro' };
+  return { target: w.target, claim: rng() < 0.4 ? 'sabotaggio' : 'oro' };
+}
+
+/** Il tavolo ascolta una testimonianza: pesa per la credibilità di chi parla. */
+export function learnFromClaim(g: Game, by: Player, target: number, claim: MissionPlay) {
+  const w = credibilityWeight(g, by.id);
+  for (const bot of bots(g)) {
+    if (bot.role !== 'fedele' || bot.id === by.id) continue;
+    if (claim === 'sabotaggio') bump(g, bot.id, target, 1.2 * w);
+    else bump(g, bot.id, target, -0.3 * w);
+  }
 }

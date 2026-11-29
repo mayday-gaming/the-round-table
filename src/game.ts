@@ -23,6 +23,24 @@ export interface Mission {
   sabotage: number; // perdita per ogni sabotaggio
   maxSabotage: number; // missione riuscita se sabotaggi <= maxSabotage
   reward: Item;
+  /** il tipo di prova: ognuno rivela un indizio diverso */
+  kind: MissionKind;
+}
+
+/**
+ * - lancetta: minigioco di precisione, risultato anonimo
+ * - catena: si gioca in ordine; il primo sabotaggio spezza la corda in un tratto noto
+ * - coppie: squadra divisa in barche; si sa quale barca è stata sabotata
+ * - enigma: ognuno risponde a un indovinello, le risposte sono pubbliche
+ * - memoria: ognuno ripete una sequenza di simboli, i punteggi sono pubblici
+ * - testimoni: carte anonime, ma ognuno vede in segreto la carta di un compagno
+ */
+export type MissionKind = 'lancetta' | 'catena' | 'coppie' | 'enigma' | 'memoria' | 'testimoni';
+
+export interface MissionFlag {
+  ids: number[];
+  why: string;
+  weight: number;
 }
 
 export type Rng = () => number;
@@ -45,11 +63,19 @@ export interface Game {
   lastPlays?: Record<number, MissionPlay>;
   /** evento del giorno corrente */
   event?: EventId;
+  /** prova dei testimoni: chi ha visto la carta di chi (segreto, ognuno conosce solo la sua) */
+  witness?: { round: number; by: number; target: number; seen: MissionPlay }[];
 }
 
 export interface RoundRecord {
   round: number;
-  mission?: { name: string; leader: number; squad: number[]; golds: number; sabotages: number };
+  mission?: {
+    name: string; leader: number; squad: number[]; golds: number; sabotages: number;
+    kind?: MissionKind;
+    /** indizi pubblici della prova: chi era nel tratto/barca sabotata, chi ha sbagliato */
+    flags?: MissionFlag[];
+    details?: string[];
+  };
   votes?: { voter: number; target: number; weight: number }[];
   banished?: { id: number; role: Role };
   murdered?: number;
@@ -61,6 +87,7 @@ export interface RoundRecord {
   lastWords?: { by: number; target: number; kind: 'bandito' | 'ucciso' }[];
   accusations?: { by: number; target: number; reason: string }[];
   polls?: { target: number; yes: number[]; no: number[] }[];
+  defenses?: { by: number; target: number }[];
 }
 
 export function record(g: Game): RoundRecord {
@@ -227,6 +254,76 @@ export function resolveMission(
   record(g).mission = { name: m.name, leader: -1, squad: Object.keys(plays).map(Number), golds, sabotages };
   g.log.push(`Missione "${m.name}" (squadra di ${golds + sabotages}): ${golds} oro, ${sabotages} sabotaggi (${delta >= 0 ? '+' : ''}${delta})`);
   return { golds, sabotages, delta, success, rewardTo };
+}
+
+/**
+ * Missione generica: ogni membro della squadra porta una frazione di oro (0..1)
+ * oppure fallisce. I fallimenti contano come sabotaggi per l'esito, ma solo
+ * `penalized` toglie soldi (i sabotaggi veri, non gli errori in buona fede).
+ */
+export function resolveMissionCustom(
+  g: Game, m: Mission, squad: number[],
+  contrib: Record<number, { value: number; fail: boolean; penalized?: boolean }>,
+  rng: Rng, flags: MissionFlag[] = [], details: string[] = [],
+): MissionResult {
+  let goldValue = 0;
+  let golds = 0;
+  let sabotages = 0;
+  let penalty = 0;
+  const contributors: number[] = [];
+  for (const id of squad) {
+    const c = contrib[id] ?? { value: 1, fail: false };
+    if (c.fail) {
+      sabotages++;
+      if (c.penalized) penalty += m.sabotage;
+    } else {
+      golds++;
+      contributors.push(id);
+    }
+    goldValue += m.gold * Math.max(0, Math.min(1, c.value));
+  }
+  const delta = Math.round(goldValue / 50) * 50 - penalty;
+  g.pot = Math.max(0, g.pot + delta);
+  const success = sabotages <= m.maxSabotage;
+  let rewardTo: number | null = null;
+  if (success && contributors.length) {
+    const eligible = contributors.filter((id) => byId(g, id).item === null);
+    if (eligible.length) {
+      rewardTo = pick(eligible, rng);
+      byId(g, rewardTo).item = m.reward;
+    }
+  }
+  g.usedMissions.push(m.id);
+  record(g).mission = { name: m.name, leader: -1, squad: [...squad], golds, sabotages, kind: m.kind, flags, details };
+  g.log.push(`Missione "${m.name}" (${m.kind}): ${golds} riusciti, ${sabotages} falliti (${delta >= 0 ? '+' : ''}${delta})`);
+  return { golds, sabotages, delta, success, rewardTo };
+}
+
+/** Catena: il primo sabotaggio spezza la corda; si rivela un tratto di 3 posizioni attorno. */
+export function ropeBreak(order: number[], plays: Record<number, MissionPlay>, rng: Rng = Math.random): { at: number; from: number; to: number } | null {
+  const at = order.findIndex((id) => plays[id] === 'sabotaggio');
+  if (at < 0) return null;
+  // il sabotatore può essere in qualunque punto del tratto, a caso
+  const from = Math.max(0, Math.min(at - Math.floor(rng() * 3), order.length - 3));
+  return { at, from, to: Math.min(order.length - 1, from + 2) };
+}
+
+/** Coppie: divide la squadra in barche da 2 (l'ultima da 3 se dispari). */
+export function makeBoats(squad: number[], rng: Rng): number[][] {
+  const s = shuffle(squad, rng);
+  const boats: number[][] = [];
+  for (let i = 0; i + 1 < s.length; i += 2) boats.push([s[i], s[i + 1]]);
+  if (s.length % 2) boats[boats.length - 1].push(s[s.length - 1]);
+  return boats;
+}
+
+/** Testimoni: ognuno vede la carta di un altro (nessuno vede la propria). */
+export function witnessPairs(squad: number[], rng: Rng): Record<number, number> {
+  for (let tries = 0; tries < 50; tries++) {
+    const t = shuffle(squad, rng);
+    if (t.every((x, i) => x !== squad[i])) return Object.fromEntries(squad.map((id, i) => [id, t[i]]));
+  }
+  return Object.fromEntries(squad.map((id, i) => [id, squad[(i + 1) % squad.length]]));
 }
 
 // ---------- Eventi del castello ----------

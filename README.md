@@ -19,7 +19,13 @@ Gioco di carte 2D da browser ispirato a *The Traitors*: Fedeli contro Traditori,
 ## Cosa rende ogni partita diversa
 
 - **Eventi del castello**: ogni giorno una carta cambia le regole (Tempesta, Banchetto, Voto a Catena, Luna Piena, Testimone, Nebbia, Specchio).
-- **Minigioco di missione**: ferma la lancetta nella zona d'oro. I Traditori possono sbagliare apposta: un sabotaggio silenzioso.
+- **Sei tipi di prova**, ognuno rivela un indizio diverso:
+  - *Precisione* (lancetta): risultato anonimo, i Traditori possono sbagliare apposta.
+  - *Catena*: si gioca in ordine; il primo sabotaggio spezza la corda in un tratto di tre persone.
+  - *Barche*: squadra divisa in coppie; si sa quale barca è affondata.
+  - *Indovinelli*: le risposte di ognuno sono lette davanti a tutti.
+  - *Memoria*: i punteggi di ognuno sono pubblici.
+  - *Testimoni*: ognuno vede in segreto la carta di un compagno, e al tavolo può dirlo… o mentire.
 - **Ultime parole e diario**: chi viene bandito lascia un nome prima di rivelare il ruolo; i bot uccisi lasciano un diario con il loro sospetto.
 - **Tavolo vivo**: i bot si accusano, si rispondono e si accodano; reagiscono quando vengono votati.
 
