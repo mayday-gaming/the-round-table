@@ -199,3 +199,4 @@ details.panel ol { padding-left: 20px; font-size: 0.9rem; color: var(--muted); }
 .nb-round .red { color: #9a1c1c; font-weight: 600; }
 .vote-line { padding-left: 10px; }
 .notebook .btn { align-self: center; margin-top: 8px; }
+.chip.gone { opacity: 0.4; text-decoration: line-through; }

@@ -3,7 +3,7 @@ import {
   Game, Player, Seat, Ballot, MissionPlay, Mission, createGame, alive, aliveTraitors, byId,
   checkWinner, isFinal, resolveMission, tallyVotes, banish, nightMode, traitorsTarget,
   resolveMurder, resolveRecruit, topSuspects, finalOutcome, nextMission, defaultTraitors,
-  shuffle, pick, MIN_PLAYERS, MAX_PLAYERS, Winner, squadSize, nextLeader, record, lanternCheck,
+  shuffle, pick, MIN_PLAYERS, MAX_PLAYERS, Winner, MorningResult, squadSize, nextLeader, record, lanternCheck,
 } from './game';
 import {
   botMissionPlay, botSuspicionPick, botBallot, botMurderPick, botAcceptsRecruit, botEndVote,
@@ -716,7 +716,7 @@ async function roundTable(): Promise<Player> {
 
 // ---------- NOTTE ----------
 
-async function nightPhase() {
+async function nightPhase(): Promise<{ morning: MorningResult; suspicions: Record<number, number> }> {
   bg.setNight(true);
   const mode = nightMode(game);
   const go = button('Buonanotte');
@@ -775,7 +775,7 @@ async function nightPhase() {
   } else {
     morning = resolveMurder(game, target);
   }
-  await morningPhase(morning, suspicions);
+  return { morning, suspicions };
 }
 
 /** Lanterna: scegli due persone, scopri se tra loro c'è almeno un Traditore. */
@@ -840,7 +840,7 @@ async function letterPhase(target: number) {
   return resolveRecruit(game, target, accepted);
 }
 
-async function morningPhase(m: ReturnType<typeof resolveMurder>, suspicions: Record<number, number>) {
+async function morningPhase(m: MorningResult, suspicions: Record<number, number>) {
   bg.setNight(false);
   const whispers = topSuspects(suspicions);
   if (whispers.ids.length === 1) record(game).whispers = whispers.ids;
@@ -948,33 +948,154 @@ async function endScreen(winner: Exclude<Winner, null>) {
   await clicked(again);
 }
 
+// ---------- SALVATAGGIO ----------
+// La partita si salva all'inizio di ogni fase: se chiudi e riapri, riparti da lì.
+
+type Phase =
+  | { k: 'roles' }
+  | { k: 'mission' }
+  | { k: 'table' }
+  | { k: 'fire' }
+  | { k: 'night' }
+  | { k: 'morning'; morning: MorningResult; suspicions: Record<number, number> }
+  | { k: 'end'; winner: 'fedeli' | 'traditori' };
+
+interface Save {
+  v: 1;
+  game: Game;
+  phase: Phase;
+  discussionSeconds: number;
+  savedAt: number;
+}
+
+const SAVE_KEY = 'tavolo.save';
+
+function saveGame(phase: Phase) {
+  try {
+    const data: Save = { v: 1, game, phase, discussionSeconds, savedAt: Date.now() };
+    localStorage.setItem(SAVE_KEY, JSON.stringify(data));
+  } catch { /* spazio pieno o storage bloccato: si gioca lo stesso */ }
+}
+
+function loadGame(): Save | null {
+  try {
+    const s = JSON.parse(localStorage.getItem(SAVE_KEY) ?? 'null') as Save | null;
+    if (s && s.v === 1 && s.game?.players?.length && s.phase?.k && s.phase.k !== 'end') return s;
+  } catch { /* salvataggio rotto: si ignora */ }
+  return null;
+}
+
+function clearSave() {
+  try {
+    localStorage.removeItem(SAVE_KEY);
+  } catch { /* niente */ }
+}
+
+const PHASE_LABEL: Record<Phase['k'], string> = {
+  roles: 'distribuzione dei ruoli',
+  mission: 'missione',
+  table: 'Tavolo Rotondo',
+  fire: 'fuoco finale',
+  night: 'notte',
+  morning: 'colazione',
+  end: 'fine',
+};
+
+/** Schermata "partita in corso": riprendi o ricomincia. */
+async function askResume(save: Save): Promise<boolean> {
+  const g = save.game;
+  const when = new Date(save.savedAt).toLocaleString('it-IT', { weekday: 'long', hour: '2-digit', minute: '2-digit' });
+  const resume = button('Riprendi la partita');
+  const fresh = button('Nuova partita', 'btn ghost');
+  render(
+    h('div', 'title-card', makeCard('retro')),
+    heading('Partita in corso', `Salvata ${when}`),
+    h('div', 'panel',
+      h('p', '', `Giorno ${g.round} · ${PHASE_LABEL[save.phase.k]}`),
+      h('p', '', `Montepremi: ${g.pot.toLocaleString('it-IT')} €`),
+      h('div', 'alive-list', ...g.players.map((p) => h('span', `chip ${p.isBot ? 'bot' : ''} ${p.alive ? '' : 'gone'}`, p.name))),
+      h('p', 'hint', 'Si riparte dall\'inizio della fase in cui eravate. Le scelte segrete di quella fase vanno rifatte.'),
+    ),
+    resume,
+    fresh,
+  );
+  const yes = await Promise.race([clicked(resume).then(() => true), clicked(fresh).then(() => false)]);
+  if (yes) return true;
+  // conferma prima di buttare via la partita
+  const sure = button('Sì, cancella e ricomincia', 'btn red');
+  const back = button('No, riprendi', 'btn ghost');
+  render(heading('Sicuro?', 'La partita salvata verrà persa.'), sure, back);
+  return Promise.race([clicked(sure).then(() => false), clicked(back).then(() => true)]);
+}
+
 // ---------- CICLO DI GIOCO ----------
 
 async function playOnce() {
   bg.setNight(false);
   const nbBtn = document.getElementById('notebook')!;
   nbBtn.hidden = true;
-  game = await setup();
+
+  let phase: Phase = { k: 'roles' };
+  const saved = loadGame();
+  if (saved && (await askResume(saved))) {
+    game = saved.game;
+    discussionSeconds = saved.discussionSeconds;
+    phase = saved.phase;
+    startDrone();
+  } else {
+    clearSave();
+    game = await setup();
+  }
   nbBtn.hidden = false;
   humans = game.players.filter((p) => !p.isBot);
-  await revealRoles();
 
   for (;;) {
-    let w = checkWinner(game);
-    if (w) return endScreen(w);
-
-    if (!isFinal(game)) await missionPhase();
-    await roundTable();
-
-    w = checkWinner(game);
-    if (w) return endScreen(w);
-
-    if (isFinal(game)) {
-      if (alive(game).length <= 2 || (await fireVote())) return endScreen(finalOutcome(game).winner);
-      continue; // nel finale niente notti: si torna al tavolo
+    if (phase.k === 'end') {
+      clearSave();
+      nbBtn.hidden = true;
+      return endScreen(phase.winner);
     }
+    saveGame(phase);
+    bg.setNight(phase.k === 'night');
 
-    await nightPhase();
+    switch (phase.k) {
+      case 'roles':
+        await revealRoles();
+        phase = { k: 'mission' };
+        break;
+      case 'mission': {
+        const w = checkWinner(game);
+        if (w) {
+          phase = { k: 'end', winner: w };
+          break;
+        }
+        if (!isFinal(game)) await missionPhase();
+        phase = { k: 'table' };
+        break;
+      }
+      case 'table': {
+        await roundTable();
+        const w = checkWinner(game);
+        if (w) phase = { k: 'end', winner: w };
+        else phase = isFinal(game) ? { k: 'fire' } : { k: 'night' };
+        break;
+      }
+      case 'fire':
+        if (alive(game).length <= 2 || (await fireVote())) phase = { k: 'end', winner: finalOutcome(game).winner };
+        else phase = { k: 'table' }; // nel finale niente notti: si torna al tavolo
+        break;
+      case 'night': {
+        const { morning, suspicions } = await nightPhase();
+        phase = { k: 'morning', morning, suspicions };
+        break;
+      }
+      case 'morning': {
+        await morningPhase(phase.morning, phase.suspicions);
+        const w = checkWinner(game);
+        phase = w ? { k: 'end', winner: w } : { k: 'mission' };
+        break;
+      }
+    }
   }
 }
 

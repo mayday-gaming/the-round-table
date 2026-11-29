@@ -4,6 +4,7 @@ Gioco di carte 2D da browser ispirato a *The Traitors*: Fedeli contro Traditori,
 
 - **Pass-and-play**: amici sullo stesso telefono, che si passano il dispositivo per le scelte segrete.
 - **Bot**: riempiono i posti vuoti. Puoi giocare da solo (tu + bot) o in gruppo misto.
+- **Salvataggio automatico**: la partita si salva a ogni fase; se chiudi e riapri, compare "Riprendi la partita".
 - Carte, sfondo e suoni generati in codice (Canvas 2D + Web Audio): nessun asset esterno.
 
 ## Come si gioca
