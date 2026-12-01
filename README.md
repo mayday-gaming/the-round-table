@@ -1,5 +1,7 @@
 # Il Tavolo Rotondo
 
+🎮 Gioca: https://mayday-gaming.github.io/the-round-table/
+
 Gioco di carte 2D da browser ispirato a *The Traitors*: Fedeli contro Traditori, attorno allo stesso tavolo.
 
 - **Pass-and-play**: amici sullo stesso telefono, che si passano il dispositivo per le scelte segrete.
@@ -35,7 +37,7 @@ Gioco di carte 2D da browser ispirato a *The Traitors*: Fedeli contro Traditori,
 npm install
 npm run dev          # server locale
 npm test             # logica + 600 partite simulate di soli bot
-npm run build        # build per GitHub Pages (base /tavolo-rotondo/)
+npm run build        # build per GitHub Pages (base /the-round-table/)
 npm run build:single # un unico file HTML autonomo
 ```
 
