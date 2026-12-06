@@ -1,4 +1,5 @@
 // Logica pura del gioco: nessun DOM qui dentro, così si può testare.
+import type { PersonaId, Claim, Contradiction } from './persona';
 
 export type Role = 'fedele' | 'traditore';
 export type Item = 'scudo' | 'pugnale' | 'lanterna';
@@ -15,6 +16,8 @@ export interface Player {
   isBot: boolean;
   /** gioca dal proprio telefono (stanza online) */
   remote?: boolean;
+  /** carattere del bot */
+  persona?: PersonaId;
 }
 
 export interface Mission {
@@ -67,6 +70,8 @@ export interface Game {
   event?: EventId;
   /** prova dei testimoni: chi ha visto la carta di chi (segreto, ognuno conosce solo la sua) */
   witness?: { round: number; by: number; target: number; seen: MissionPlay }[];
+  /** tutto ciò che è stato dichiarato al tavolo */
+  claims?: Claim[];
 }
 
 export interface RoundRecord {
@@ -90,6 +95,7 @@ export interface RoundRecord {
   accusations?: { by: number; target: number; reason: string }[];
   polls?: { target: number; yes: number[]; no: number[] }[];
   defenses?: { by: number; target: number }[];
+  contradictions?: Contradiction[];
 }
 
 export function record(g: Game): RoundRecord {

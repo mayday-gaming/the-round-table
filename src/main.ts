@@ -12,6 +12,7 @@ import {
   botLantern, botAnswer, evidence, Question, botQuality, learnFromMirror, learnFromLastWords,
   botLastWordsTarget, diaryTarget, botOpinion, reactToAccusation, botDefense, botPollVote, replyToBot,
   HumanReply, reputation, stars, credibilityWeight, botRiddle, botWitness, botWitnessClaim, learnFromClaim,
+  learnFromContradiction,
 } from './bots';
 import {
   MISSIONS, MURDER_LINES, SHIELD_LINES, WHISPER_LINE, BOT_NAMES, BOT_TALK, EVENTS, LAST_WORDS_BOT,
@@ -26,6 +27,8 @@ import {
 import { renderRequest, Req, PickRes, Line } from './requests';
 import { Room, ClientState, NetKind, newRoomCode, netKindFromUrl } from './net';
 import { runClient } from './client';
+import { assignPersonas, tagName, voice, recordClaim, checkVotesAgainstTrust, PERSONAS, Contradiction } from './persona';
+import { installCardFx, shake, flash, coinRain, burstAt } from './fx';
 import qrcode from 'qrcode-generator';
 
 const rng = Math.random;
@@ -368,6 +371,7 @@ async function setup(): Promise<Game> {
       startDrone();
       const t = traitorsChoice || defaultTraitors(clean.length);
       const g = createGame(clean, t, rng);
+      assignPersonas(g, rng);
       if (room) {
         for (const m of room.members) m.seat = clean.findIndex((x) => x.token === m.token);
         for (const m of room.members) if (m.seat !== null && m.seat < 0) m.seat = null;
@@ -474,6 +478,7 @@ function openNotebook() {
     if (r.murdered !== undefined) items.push(h('p', '', `Assassinato nella notte: ${nm(r.murdered)}`));
     if (r.shielded) items.push(h('p', '', 'Notte: uno scudo ha salvato qualcuno'));
     if (r.recruited) items.push(h('p', 'red', 'Notte: una lettera è stata accettata'));
+    for (const c of r.contradictions ?? []) items.push(h('p', 'red', `⚠ ${c.text}`));
     for (const a of r.accusations ?? []) items.push(h('p', '', `☝ ${nm(a.by)} accusa ${nm(a.target)}${a.reason ? `: ${a.reason}` : ' (sensazione)'}`));
     for (const pl of r.polls ?? []) items.push(h('p', '', `✋ Sondaggio su ${nm(pl.target)}: sì ${pl.yes.map(nm).join(', ') || '—'} · no ${pl.no.map(nm).join(', ') || '—'}`));
     for (const lw of r.lastWords ?? []) {
@@ -529,6 +534,10 @@ async function revealRoles() {
   render(
     heading('Le carte sono state distribuite', `${game.players.length} ospiti, ${game.initialTraitors} ${game.initialTraitors === 1 ? 'Traditore' : 'Traditori'} tra voi.`),
     h('p', 'story', 'Il castello vi accoglie. Ognuno scoprirà ora, in segreto, da che parte sta.'),
+    game.players.some((p) => p.isBot) ? h('div', 'panel guests',
+      h('h2', '', 'Gli ospiti automatici'),
+      h('div', 'guest-list', ...game.players.filter((p) => p.isBot && p.persona).map((p) =>
+        h('span', 'guest', h('b', '', tagName(p)), h('small', '', PERSONAS[p.persona!].label))))) : null,
   );
   const go = button('Distribuisci');
   act(go);
@@ -701,8 +710,13 @@ async function missionOutcome(m: Mission, res: MissionResult, title: string, rev
   render(heading(title, m.name), ...reveal, result);
   await sleep(500);
   const delta = res.delta >= 0 ? `+${res.delta.toLocaleString('it-IT')}` : res.delta.toLocaleString('it-IT');
+  if (res.delta > 0) coinRain(Math.min(70, 12 + Math.round(res.delta / 150)));
+  if (res.sabotages) {
+    shake('soft');
+    flash('rgba(160,20,20,0.2)', 500);
+  }
   result.append(
-    h('p', `big ${res.sabotages ? 'red' : 'gold'}`, `${delta} €`),
+    h('p', `big count-up ${res.sabotages ? 'red' : 'gold'}`, `${delta} €`),
     ...lines.filter((x): x is HTMLElement => !!x),
     h('p', 'hint', res.success && res.rewardTo !== null
       ? `Riuscita: ${{ scudo: 'uno Scudo', pugnale: 'un Pugnale', lanterna: 'una Lanterna' }[m.reward]} va in segreto a qualcuno che non ha fallito.`
@@ -919,6 +933,8 @@ interface ChatLine {
   text: string;
   target?: Player;
   claim?: { target: number; claim: MissionPlay };
+  /** testo già completo (niente intercalare del carattere) */
+  raw?: boolean;
 }
 
 /**
@@ -931,6 +947,16 @@ function botChatter(): ChatLine[] {
   const lines: ChatLine[] = [];
   let lastAccuser: Player | null = null;
   let lastTarget: Player | null = null;
+  // prima di tutto, le contraddizioni di ieri e di oggi: qualcuno le ricorda a tutti
+  const recent = game.history.filter((r) => r.round >= game.round - 1).flatMap((r) => r.contradictions ?? []);
+  for (const c of recent.slice(-2)) {
+    const culprit = byId(game, c.by);
+    if (!culprit.alive) continue;
+    const pool = bots.filter((b) => b.id !== c.by);
+    if (!pool.length) continue;
+    const b = pick(pool, rng);
+    lines.push({ speaker: b, text: `${pick(['Ricordate?', 'Io non lo dimentico:', 'Fermi tutti.'], rng)} ${c.text}. ${culprit.name}, come lo spieghi?`, target: culprit });
+  }
   // prima le testimonianze: chi ha visto una carta lo dice (o mente)
   for (const b of shuffle(bots, rng)) {
     const c = botWitnessClaim(game, b, rng);
@@ -984,6 +1010,7 @@ function dayBrief(): HTMLElement | null {
   if (best && best.r.score >= 3) facts.push(`Il più credibile: ${best.p.name} ${stars(game, best.p.id)} — ${best.r.plus[0]}.`);
   if (today?.event && today.event !== 'calma') facts.push(`Evento: ${EVENTS.find((e) => e.id === today.event)!.name}.`);
   if (today?.mirror) facts.push(`Lo Specchio: ${nm(today.mirror.id)} aveva giocato ${today.mirror.play === 'sabotaggio' ? 'SABOTAGGIO' : 'Oro'}.`);
+  for (const c of yesterday?.contradictions ?? []) facts.push(`⚠ ${c.text}.`);
   for (const lw of yesterday?.lastWords ?? []) facts.push(lw.kind === 'ucciso' ? `Il diario di ${nm(lw.by)} accusa ${nm(lw.target)}.` : `Le ultime parole di ${nm(lw.by)} accusano ${nm(lw.target)}.`);
   if (today?.mission) {
     const m = today.mission;
@@ -1012,8 +1039,31 @@ function say(chat: HTMLElement, el: HTMLElement) {
 function bubble(who: Player | null, text: string, cls = '') {
   const human = who && !who.isBot;
   return h('div', `bubble ${human ? 'human' : ''} ${cls}`,
-    who ? h('b', '', `${who.name} `) : null,
+    who ? h('b', '', `${tagName(who)} `) : null,
     text);
+}
+
+/** Un bot parla col suo carattere. */
+function botSay(bot: Player, text: string, cls = '') {
+  return bubble(bot, `«${voice(bot, text, rng)}»`, cls);
+}
+
+/** Prima di parlare, il bot "scrive…": tre puntini, poi la frase. */
+async function typing(chat: HTMLElement, bot: Player, ms = 700 + rng() * 700) {
+  const dots = h('div', 'bubble typing', h('b', '', `${tagName(bot)} `), h('span', 'dots', h('i', ''), h('i', ''), h('i', '')));
+  say(chat, dots);
+  await sleep(ms);
+  dots.remove();
+}
+
+/** Una contraddizione scoperta: il tavolo la vede subito. */
+function flagContradiction(chat: HTMLElement | null, c: Contradiction | null) {
+  if (!c) return;
+  learnFromContradiction(game, c);
+  if (chat) say(chat, bubble(null, `⚠ Contraddizione! ${c.text}.`, 'sys contra'));
+  shake('soft');
+  flash('rgba(160,20,20,0.18)', 500);
+  sfxHeart();
 }
 
 // ---------- pannello dal basso (bottom sheet) ----------
@@ -1089,8 +1139,12 @@ interface TableState {
 
 /** Bolla di un bot che accusa un umano: l'umano può rispondere. */
 function chatLine(t: TableState, line: ChatLine) {
-  if (line.claim) learnFromClaim(game, line.speaker, line.claim.target, line.claim.claim);
-  const el = bubble(line.speaker, `«${line.text}»`, line.claim ? 'witness' : '');
+  let contra: Contradiction | null = null;
+  if (line.claim) {
+    learnFromClaim(game, line.speaker, line.claim.target, line.claim.claim);
+    contra = recordClaim(game, { kind: 'witness', round: game.round, by: line.speaker.id, target: line.claim.target, value: line.claim.claim });
+  }
+  const el = line.raw ? bubble(line.speaker, `«${line.text}»`, line.claim ? 'witness' : '') : botSay(line.speaker, line.text, line.claim ? 'witness' : '');
   const tgt = line.target;
   if (tgt && !tgt.isBot && tgt.alive && line.speaker.isBot) {
     const row = h('div', 'reply-row', h('span', 'hint', `${tgt.name}, rispondi:`));
@@ -1106,7 +1160,7 @@ function chatLine(t: TableState, line: ChatLine) {
         say(t.chat, bubble(tgt, said));
         const answer = replyToBot(game, tgt, line.speaker, k, rng);
         setTimeout(() => {
-          say(t.chat, bubble(line.speaker, `«${answer}»`));
+          say(t.chat, botSay(line.speaker, answer));
           sfxFlip();
         }, 800);
       }, { once: true });
@@ -1115,6 +1169,7 @@ function chatLine(t: TableState, line: ChatLine) {
     el.append(row);
   }
   say(t.chat, el);
+  flagContradiction(t.chat, contra);
 }
 
 async function doInterrogate(t: TableState) {
@@ -1136,10 +1191,22 @@ async function doInterrogate(t: TableState) {
   t.counters();
   const label = q === 'opinione' ? `Cosa pensi di ${about!.name}?` : QUESTIONS.find((x) => x.q === q)!.label;
   say(t.chat, bubble(null, `→ ${bot.name}: ${label}`, 'ask'));
-  await sleep(700 + rng() * 600);
+  const before = (game.history.find((r) => r.round === game.round)?.contradictions ?? []).length;
+  await typing(t.chat, bot, 900 + rng() * 700);
   const answer = q === 'opinione' ? botOpinion(game, bot, about!, rng) : botAnswer(game, bot, q, rng);
-  say(t.chat, bubble(bot, `«${answer}»`));
+  say(t.chat, botSay(bot, answer));
   sfxFlip();
+  // la risposta ha smentito qualcosa detto prima (o il taccuino)?
+  const now = game.history.find((r) => r.round === game.round)?.contradictions ?? [];
+  if (now.length > before) {
+    await sleep(600);
+    for (const c of now.slice(before)) {
+      say(t.chat, bubble(null, `⚠ Contraddizione! ${c.text}.`, 'sys contra'));
+      shake('soft');
+      flash('rgba(160,20,20,0.18)', 500);
+      sfxHeart();
+    }
+  }
 }
 
 async function doAccuse(t: TableState) {
@@ -1170,9 +1237,12 @@ async function doAccuse(t: TableState) {
     say(t.chat, bubble(by, `Nella prova ho visto la carta di ${target.name}: era SABOTAGGIO.`, 'accuse witness'));
     learnFromClaim(game, by, target.id, 'sabotaggio');
     reactToAccusation(game, by, target, true);
+    flagContradiction(t.chat, recordClaim(game, { kind: 'witness', round: game.round, by: by.id, target: target.id, value: 'sabotaggio' }));
+    flagContradiction(t.chat, recordClaim(game, { kind: 'accuse', round: game.round, by: by.id, target: target.id }));
     if (target.isBot) {
       await sleep(900);
-      say(t.chat, bubble(target, `«${pick(['Bugiardo! Ho giocato oro!', 'Chi ha visto cosa? È la tua parola contro la mia.', 'Allora sei tu il Traditore, se menti così.'], rng)}»`));
+      await typing(t.chat, target);
+      say(t.chat, botSay(target, pick(['Bugiardo! Ho giocato oro!', 'Chi ha visto cosa? È la tua parola contro la mia.', 'Allora sei tu il Traditore, se menti così.'], rng)));
     }
     return;
   }
@@ -1184,18 +1254,19 @@ async function doAccuse(t: TableState) {
   if (w > 1) say(t.chat, bubble(null, `${by.name} ${stars(game, by.id)} ha già smascherato Traditori: la sua accusa pesa di più.`, 'sys'));
   else if (w < 1) say(t.chat, bubble(null, `${by.name} ha già accusato innocenti: il tavolo è scettico.`, 'sys'));
   reactToAccusation(game, by, target, !!reason);
+  flagContradiction(t.chat, recordClaim(game, { kind: 'accuse', round: game.round, by: by.id, target: target.id }));
   if (target.isBot) {
-    await sleep(900);
-    say(t.chat, bubble(target, `«${botDefense(game, target, by, rng)}»`));
+    await typing(t.chat, target);
+    say(t.chat, botSay(target, botDefense(game, target, by, rng)));
   } else {
     say(t.chat, bubble(null, `${target.name}, difenditi a voce!`, 'sys'));
   }
   // un altro bot dice la sua
   const others = alive(game).filter((p) => p.isBot && p.id !== target.id);
   if (others.length && rng() < 0.6) {
-    await sleep(1100);
     const o = pick(others, rng);
-    say(t.chat, bubble(o, `«${botOpinion(game, o, target, rng)}»`));
+    await typing(t.chat, o);
+    say(t.chat, botSay(o, botOpinion(game, o, target, rng)));
   }
 }
 
@@ -1216,14 +1287,18 @@ async function doDefend(t: TableState) {
   const text = why === 'saw' ? `Ho visto la carta di ${target.name}: era oro. Lasciatelo stare.` : why ? `Difendo ${target.name}: ${why}.` : `Io di ${target.name} mi fido.`;
   say(t.chat, bubble(by, text, why === 'saw' ? 'witness' : ''));
   // difendere qualcuno lega i destini: se si rivela Traditore, la tua credibilità crolla
-  if (why === 'saw') learnFromClaim(game, by, target.id, 'oro');
+  if (why === 'saw') {
+    learnFromClaim(game, by, target.id, 'oro');
+    flagContradiction(t.chat, recordClaim(game, { kind: 'witness', round: game.round, by: by.id, target: target.id, value: 'oro' }));
+  }
+  flagContradiction(t.chat, recordClaim(game, { kind: 'defend', round: game.round, by: by.id, target: target.id }));
   const r = record(game);
   r.defenses = [...(r.defenses ?? []), { by: by.id, target: target.id }];
   const others = alive(game).filter((p) => p.isBot && p.id !== target.id && p.id !== by.id);
   if (others.length && rng() < 0.5) {
-    await sleep(1000);
     const o = pick(others, rng);
-    say(t.chat, bubble(o, `«${botOpinion(game, o, target, rng)}»`));
+    await typing(t.chat, o);
+    say(t.chat, botSay(o, botOpinion(game, o, target, rng)));
   }
 }
 
@@ -1336,6 +1411,7 @@ async function discussion() {
       await sleep(1000);
       left--;
       if (left === 10) sfxHeart();
+      timer.classList.toggle('urgent', left <= 10);
     }
     if (!stop && discussionSeconds) {
       timer.textContent = '0:00';
@@ -1350,6 +1426,8 @@ async function discussion() {
       if (stop) return;
       // mentre qualcuno usa un pannello, i bot aspettano
       while (busy && !stop) await sleep(400);
+      if (stop) return;
+      await typing(chat, line.speaker, 600 + rng() * 900);
       if (stop) return;
       chatLine(t, line);
     }
@@ -1474,6 +1552,18 @@ async function roundTable(): Promise<Player> {
   let ballots = await collectVotes(candidates, voters, 'Il tuo voto');
   let leaders = await revealVotes(ballots);
   let allBallots = ballots;
+  // chi aveva detto «mi fido» e poi ha votato proprio quella persona
+  const broken = checkVotesAgainstTrust(game, ballots);
+  if (broken.length) {
+    for (const c of broken) learnFromContradiction(game, c);
+    const ok = button('Continua');
+    render(heading('⚠ Parole e voti non tornano', 'Il taccuino ricorda tutto'),
+      h('div', 'contra-list', ...broken.map((c) => h('p', 'contra-item', c.text + '.'))),
+      h('p', 'hint', 'Cambiare idea si può… ma il tavolo se ne ricorderà.'), ok);
+    shake('soft');
+    sfxHeart();
+    await clicked(ok);
+  }
 
   if (leaders.length > 1) {
     const go = button('Nuovo voto');
@@ -1512,6 +1602,10 @@ async function roundTable(): Promise<Player> {
   else await clicked(card.el);
   card.flip();
   sfxBell(out.role === 'traditore');
+  setTimeout(() => {
+    shake(out.role === 'traditore' ? 'hard' : 'soft');
+    flash(out.role === 'traditore' ? 'rgba(200,30,30,0.35)' : 'rgba(240,220,170,0.25)', 800);
+  }, 330);
   tap.remove();
   await sleep(700);
   msg.append(h('p', `big ${out.role === 'traditore' ? 'red' : ''}`,
@@ -1528,7 +1622,10 @@ async function roundTable(): Promise<Player> {
       h('div', 'merit', ...changes.map(({ p, d }) => h('span', `chip ${d > 0 ? 'up' : 'down'}`,
         `${p.name} ${d > 0 ? '+' : ''}${Math.round(d * 10) / 10}${stars(game, p.id) ? ' ' + stars(game, p.id) : ''}`))),
     );
-    if (changes.some((c) => c.d > 0) && out.role === 'traditore') sfxCoin();
+    if (changes.some((c) => c.d > 0) && out.role === 'traditore') {
+      sfxCoin();
+      requestAnimationFrame(() => msg.querySelectorAll('.chip.up').forEach((el) => burstAt(el, { colors: ['#a8e0b4', '#f2d48a'], count: 14, speed: 3 })));
+    }
     refit();
   }
   const next = button('Continua');
@@ -1713,6 +1810,7 @@ async function morningPhase(m: MorningResult, suspicions: Record<number, number>
     await sleep(400);
     c.flip();
     sfxBell(true);
+    flash('rgba(0,0,0,0.55)', 900);
     text.append(h('p', 'story', m.refused ? 'Una lettera è stata rifiutata. Il prezzo è stato pagato.' : pick(MURDER_LINES, rng)));
   } else if (m.shielded) {
     cardSlot.append(makeCard('scudo'));
@@ -1784,6 +1882,8 @@ async function endScreen(winner: Exclude<Winner, null>) {
     again,
   );
   sfxBell(winner === 'traditori');
+  if (winner === 'fedeli') coinRain(80);
+  else flash('rgba(160,20,20,0.35)', 1200);
   for (const p of game.players) {
     const f = makeFlipCard(p.role, {
       title: p.name.toUpperCase(),
@@ -2080,6 +2180,7 @@ function setupChrome() {
   });
   upd();
   document.getElementById('notebook')!.addEventListener('click', openNotebook);
+  installCardFx();
   // tieni lo schermo acceso mentre si passa il telefono
   const lock = async () => {
     try {

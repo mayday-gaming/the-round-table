@@ -589,7 +589,12 @@ export function makeFlipCard(front: CardKind, opts: CardOpts = {}, back: CardKin
   el.append(inner);
   return {
     el,
-    flip: () => el.classList.add('flipped'),
+    flip: () => {
+      if (el.classList.contains('flipped')) return;
+      el.classList.add('flipped');
+      // a metà rotazione la carta "esplode" nel suo effetto
+      setTimeout(() => window.dispatchEvent(new CustomEvent('cardflip', { detail: { el, kind: front } })), 330);
+    },
     isFlipped: () => el.classList.contains('flipped'),
   };
 }

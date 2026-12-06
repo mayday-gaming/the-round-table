@@ -7,6 +7,8 @@ export function startBackground(canvas: HTMLCanvasElement) {
   let w = 0;
   let h = 0;
   let night = false;
+  // 0 = giorno, 1 = notte: si sfuma lentamente tra i due
+  let nightMix = 0;
   const embers: Ember[] = [];
 
   const resize = () => {
@@ -31,17 +33,18 @@ export function startBackground(canvas: HTMLCanvasElement) {
   });
 
   let t = 0;
+  const mixHex = (a: string, b: string, k: number) => {
+    const pa = [1, 3, 5].map((i) => parseInt(a.slice(i, i + 2), 16));
+    const pb = [1, 3, 5].map((i) => parseInt(b.slice(i, i + 2), 16));
+    return `rgb(${pa.map((v, i) => Math.round(v + (pb[i] - v) * k)).join(',')})`;
+  };
   const frame = () => {
     t += 1;
+    nightMix += ((night ? 1 : 0) - nightMix) * 0.03;
     // fondo
     const g = c.createLinearGradient(0, 0, 0, h);
-    if (night) {
-      g.addColorStop(0, '#05070d');
-      g.addColorStop(1, '#0c0d18');
-    } else {
-      g.addColorStop(0, '#0e0a07');
-      g.addColorStop(1, '#1d140c');
-    }
+    g.addColorStop(0, mixHex('#0e0a07', '#05070d', nightMix));
+    g.addColorStop(1, mixHex('#1d140c', '#0c0d18', nightMix));
     c.fillStyle = g;
     c.fillRect(0, 0, w, h);
 

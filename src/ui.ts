@@ -37,6 +37,8 @@ export function render(...children: Child[]) {
   const actions: HTMLElement[] = [];
   while (list.length && isAction(list[list.length - 1] as Child)) actions.unshift(list.pop() as HTMLElement);
   const body = h('div', 'body', ...list);
+  // ingresso a cascata degli elementi della schermata
+  [...body.children].forEach((c, i) => (c as HTMLElement).style.setProperty('--i', String(Math.min(i, 8))));
   const bar = h('div', 'actions', ...actions);
   const wrap = h('div', 'screen', body, bar);
   st.append(wrap);

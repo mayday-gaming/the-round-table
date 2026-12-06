@@ -8,9 +8,10 @@ import {
   botMissionPlay, botBallot, botMurderPick, botAcceptsRecruit, botEndVote, botSuspicionPick,
   learnFromVote, learnFromWhispers, botIntuition, botSquad, learnFromMission, botLantern,
   botQuality, learnFromMirror, learnFromLastWords, botLastWordsTarget, diaryTarget, botRiddle, botWitness,
-  botWitnessClaim, learnFromClaim,
+  botWitnessClaim, learnFromClaim, learnFromContradiction,
 } from './bots';
 import { MISSIONS, EVENTS } from './data';
+import { assignPersonas, recordClaim, checkVotesAgainstTrust, contradictionsOf } from './persona';
 
 function seeded(seed: number) {
   return () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
@@ -20,6 +21,7 @@ function simulate(n: number, seed: number) {
   const rng = seeded(seed);
   const seats = Array.from({ length: n }, (_, i) => ({ name: `P${i}`, isBot: true }));
   const g = createGame(seats, n <= 5 ? 1 : n <= 8 ? 2 : 3, rng);
+  assignPersonas(g, rng);
   for (let guard = 0; guard < 50; guard++) {
     let w = checkWinner(g);
     if (w) return { g, w };
@@ -80,11 +82,16 @@ function simulate(n: number, seed: number) {
     botIntuition(g, rng);
     for (const b of alive(g)) {
       const c = botWitnessClaim(g, b, rng);
-      if (c) learnFromClaim(g, b, c.target, c.claim);
+      if (c) {
+        learnFromClaim(g, b, c.target, c.claim);
+        const contra = recordClaim(g, { kind: 'witness', round: g.round, by: b.id, target: c.target, value: c.claim });
+        if (contra) learnFromContradiction(g, contra);
+      }
     }
     const cands = alive(g).map((p) => p.id);
     const ballots = alive(g).map((p) => botBallot(g, p, cands, rng));
     const res = tallyVotes(g, ballots, rng);
+    for (const c of checkVotesAgainstTrust(g, ballots)) learnFromContradiction(g, c);
     const out = banish(g, res.leaders[0]);
     learnFromVote(g, ballots, out);
     const lw = botLastWordsTarget(g, out, rng);
@@ -185,6 +192,19 @@ describe('Il Tavolo Rotondo', () => {
     expect(boats.flat().sort()).toEqual([1, 2, 3, 4, 5]);
     const w = witnessPairs([1, 2, 3, 4], seeded(5));
     for (const [k, v] of Object.entries(w)) expect(Number(k)).not.toBe(v);
+  });
+
+  it('le bugie si scoprono: voto inventato, testimonianza cambiata, fiducia tradita', () => {
+    const g = createGame(Array.from({ length: 6 }, (_, i) => ({ name: `P${i}`, isBot: true })), 1, seeded(21));
+    assignPersonas(g, seeded(1));
+    expect(g.players.every((p) => p.persona)).toBe(true);
+    tallyVotes(g, [{ voter: 0, target: 3, useDagger: false }], seeded(1));
+    expect(recordClaim(g, { kind: 'vote', round: 2, by: 0, target: 4, about: 1 })?.text).toContain('il taccuino dice P3');
+    expect(recordClaim(g, { kind: 'witness', round: 1, by: 1, target: 2, value: 'oro' })).toBeNull();
+    expect(recordClaim(g, { kind: 'witness', round: 1, by: 1, target: 2, value: 'sabotaggio' })?.weight).toBe(1);
+    recordClaim(g, { kind: 'trust', round: 1, by: 5, target: 4 });
+    expect(checkVotesAgainstTrust(g, [{ voter: 5, target: 4 }])).toHaveLength(1);
+    expect(contradictionsOf(g, 1)).toHaveLength(1);
   });
 
   it('il reclutamento converte chi accetta', () => {

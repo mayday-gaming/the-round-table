@@ -1,5 +1,6 @@
 // Cervello dei bot: usano solo informazioni pubbliche (più il proprio ruolo e,
 // se traditori, i compagni). Niente imbrogli.
+import { personaOf, recordClaim, lastWitnessClaim, contradictionsOf, Contradiction } from './persona';
 import {
   Game, Player, Rng, MissionPlay, Ballot, Role, MissionFlag, alive, aliveFaithful, byId, pick, shuffle,
 } from './game';
@@ -24,7 +25,8 @@ function mostSuspect(g: Game, bot: Player, candidates: Player[], rng: Rng): Play
   let bestScore = -Infinity;
   for (const c of shuffle(candidates, rng)) {
     // la credibilità pubblica abbassa il sospetto: chi ha smascherato traditori è "pulito"... o furbo
-    const score = (s[c.id] ?? 0) - 0.4 * reputation(g, c.id).score + rng() * 1.2;
+    const noise = personaOf(bot)?.noise ?? 1;
+    const score = (s[c.id] ?? 0) - 0.4 * reputation(g, c.id).score + rng() * 1.2 * noise;
     if (score > bestScore) {
       bestScore = score;
       best = c;
@@ -109,6 +111,7 @@ export type Question = 'sospetto' | 'missione' | 'fiducia';
 /** Prove pubbliche contro qualcuno, prese dal taccuino. */
 export function evidence(g: Game, target: number): string[] {
   const out: string[] = [];
+  for (const c of contradictionsOf(g, target)) out.push(`si è contraddetto (${c.text.replace(/^\S+ /, '')})`);
   for (const r of g.history) {
     if (r.mirror && r.mirror.id === target && r.mirror.play === 'sabotaggio') out.push('lo Specchio l\'ha mostrato mentre sabotava');
     for (const lw of r.lastWords ?? []) {
@@ -157,7 +160,11 @@ export function botAnswer(g: Game, bot: Player, q: Question, rng: Rng): string {
   }
   if (q === 'missione') {
     const c = botWitnessClaim(g, bot, rng);
-    if (c) return `Nella prova ho visto la carta di ${byId(g, c.target).name}: era ${c.claim === 'sabotaggio' ? 'SABOTAGGIO' : 'oro'}.`;
+    if (c) {
+      const contra = recordClaim(g, { kind: 'witness', round: g.round, by: bot.id, target: c.target, value: c.claim });
+      if (contra) learnFromContradiction(g, contra);
+      return `Nella prova ho visto la carta di ${byId(g, c.target).name}: era ${c.claim === 'sabotaggio' ? 'SABOTAGGIO' : 'oro'}.`;
+    }
     const last = [...g.history].reverse().find((r) => r.mission);
     if (!last?.mission) return "Non c'è ancora stata nessuna missione.";
     if (!last.mission.squad.includes(bot.id)) return "Non ero nella squadra. Chiedete a chi c'era.";
@@ -171,6 +178,22 @@ export function botAnswer(g: Game, bot: Player, q: Question, rng: Rng): string {
   const last = [...g.history].reverse().find((r) => r.votes);
   const myVote = last?.votes?.find((v) => v.voter === bot.id);
   const vote = myVote ? ` L'ultima volta ho votato ${byId(g, myVote.target).name}.` : '';
+  // l'alibi del voto: chi ha votato un traditore smascherato lo rivendica; un traditore a volte se lo inventa
+  for (const r of [...g.history].reverse()) {
+    if (!r.banished || r.banished.role !== 'traditore' || !r.votes) continue;
+    const real = r.votes.find((v) => v.voter === bot.id);
+    const name = byId(g, r.banished.id).name;
+    if (real?.target === r.banished.id) {
+      recordClaim(g, { kind: 'vote', round: g.round, by: bot.id, target: r.banished.id, about: r.round });
+      return `Il giorno ${r.round} ho votato ${name}, ed era un Traditore. Controllate pure il taccuino.`;
+    }
+    if (bot.role === 'traditore' && real && rng() < 0.35) {
+      const contra = recordClaim(g, { kind: 'vote', round: g.round, by: bot.id, target: r.banished.id, about: r.round });
+      if (contra) learnFromContradiction(g, contra);
+      return `Il giorno ${r.round} ho votato ${name}, ed era un Traditore. Fidatevi di me.`;
+    }
+    break;
+  }
   const rep = reputation(g, bot.id);
   if (rep.plus.length) return `Guardate i fatti: ${rep.plus[0]}. Chi altro può dire lo stesso?`;
   if (bot.role === 'traditore' && rng() < 0.3) return `Io? Ma se ho dato oro in ogni missione!${vote} Guardate gli altri.`;
@@ -247,7 +270,7 @@ export function botEndVote(g: Game, bot: Player, rng: Rng): boolean {
 export function learnFromVote(g: Game, ballots: Ballot[], banished: Player | null) {
   for (const bot of bots(g)) {
     for (const b of ballots) {
-      if (b.target === bot.id) bump(g, bot.id, b.voter, 0.8); // mi hai votato: ti tengo d'occhio
+      if (b.target === bot.id) bump(g, bot.id, b.voter, 0.8 * (personaOf(bot)?.retaliate ?? 1)); // mi hai votato: ti tengo d'occhio
       if (!banished) continue;
       if (b.target === banished.id) {
         bump(g, bot.id, b.voter, banished.role === 'fedele' ? 0.9 : -1.2);
@@ -277,7 +300,7 @@ export function learnFromMurder(g: Game, victim: number) {
  * piccola probabilità di sentire puzza di bruciato vicino a un vero traditore
  * (e ogni tanto si sbaglia). Senza questo, i bot sarebbero ciechi.
  */
-export function botIntuition(g: Game, rng: Rng, strength = 0.1) {
+export function botIntuition(g: Game, rng: Rng, strength = 0) {
   const traitors = alive(g).filter((p) => p.role === 'traditore');
   for (const bot of bots(g)) {
     if (bot.role !== 'fedele' || !traitors.length) continue;
@@ -335,15 +358,20 @@ export function botOpinion(g: Game, bot: Player, about: Player, rng: Rng): strin
   const ev = evidence(g, about.id);
   if (bot.role === 'traditore') {
     if (about.role === 'traditore') {
-      return rng() < 0.7
-        ? pick([`${about.name}? Mi fido. Lasciatelo stare.`, `Su ${about.name} metterei la mano sul fuoco.`, `Accusare ${about.name} è una perdita di tempo.`], rng)
-        : `${about.name}… non saprei, onestamente.`;
+      if (rng() < 0.7) {
+        recordClaim(g, { kind: 'trust', round: g.round, by: bot.id, target: about.id });
+        return pick([`${about.name}? Mi fido. Lasciatelo stare.`, `Su ${about.name} metterei la mano sul fuoco.`, `Accusare ${about.name} è una perdita di tempo.`], rng);
+      }
+      return `${about.name}… non saprei, onestamente.`;
     }
     return ev.length ? `${about.name} ${pick(ev, rng)}. Fate voi.` : `${about.name} non mi convince. Parla troppo poco.`;
   }
   const score = sus(g, bot.id)[about.id] ?? 0;
   if (score > 1.2) return ev.length ? `${about.name}? Non mi convince: ${pick(ev, rng)}.` : `${about.name} non mi convince, e non so spiegare perché.`;
-  if (score < -0.3) return `Di ${about.name} mi fido, per ora.`;
+  if (score < -0.3) {
+    recordClaim(g, { kind: 'trust', round: g.round, by: bot.id, target: about.id });
+    return `Di ${about.name} mi fido, per ora.`;
+  }
   return `${about.name}? Non ho ancora capito da che parte sta.`;
 }
 
@@ -351,7 +379,7 @@ export function botOpinion(g: Game, bot: Player, about: Player, rng: Rng): strin
 export function reactToAccusation(g: Game, accuser: Player, target: Player, withEvidence: boolean) {
   for (const bot of bots(g)) {
     if (bot.id === target.id) {
-      bump(g, bot.id, accuser.id, 0.6); // chi mi accusa lo tengo d'occhio
+      bump(g, bot.id, accuser.id, 0.6 * (personaOf(bot)?.retaliate ?? 1)); // chi mi accusa lo tengo d'occhio
       continue;
     }
     if (bot.role !== 'fedele') continue;
@@ -492,6 +520,7 @@ export function reputation(g: Game, id: number): Reputation {
       } else add(-0.5, `era nella squadra sabotata di "${r.mission.name}"`);
     }
     if (r.mirror?.id === id && r.mirror.play === 'sabotaggio') add(-6, "lo Specchio l'ha visto sabotare");
+    for (const c of r.contradictions ?? []) if (c.by === id) add(-2.5 * c.weight, `si è contraddetto: ${c.text.replace(/^\S+ /, '')}`);
   }
   rep.plus.sort((a, b) => b.length - a.length);
   c.map.set(id, rep);
@@ -531,6 +560,12 @@ export function botWitnessClaim(g: Game, bot: Player, rng: Rng): { target: numbe
   const w = [...(g.witness ?? [])].reverse().find((x) => x.by === bot.id && g.round - x.round <= 1);
   if (!w || !byId(g, w.target).alive) return null;
   if (bot.role === 'fedele') return { target: w.target, claim: w.seen };
+  // chi mente deve ricordarsi la sua bugia… e a volte non ci riesce
+  const prev = lastWitnessClaim(g, bot.id);
+  if (prev && prev.target === w.target) {
+    if (rng() < 0.78) return { target: w.target, claim: prev.value };
+    return { target: w.target, claim: prev.value === 'oro' ? 'sabotaggio' : 'oro' };
+  }
   const t = byId(g, w.target);
   if (t.role === 'traditore') return { target: w.target, claim: 'oro' };
   return { target: w.target, claim: rng() < 0.4 ? 'sabotaggio' : 'oro' };
@@ -544,4 +579,9 @@ export function learnFromClaim(g: Game, by: Player, target: number, claim: Missi
     if (claim === 'sabotaggio') bump(g, bot.id, target, 1.2 * w);
     else bump(g, bot.id, target, -0.3 * w);
   }
+}
+
+/** Una contraddizione scoperta: i Fedeli ne tengono conto. */
+export function learnFromContradiction(g: Game, c: Contradiction) {
+  for (const bot of bots(g)) if (bot.role === 'fedele' && bot.id !== c.by) bump(g, bot.id, c.by, 2.2 * c.weight);
 }
