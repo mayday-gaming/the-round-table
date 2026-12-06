@@ -417,3 +417,27 @@ details.panel ol { padding-left: 20px; font-size: 0.88rem; color: var(--muted); 
 .tool { font-size: 0.8rem; min-height: 54px; }
 @media (max-height: 700px) { .rune { width: 42px; height: 48px; } .rune-btn { height: 48px; } }
 .screen .opt-list { width: 100%; max-width: 420px; }
+
+/* ---------- stanza online ---------- */
+
+.net-dot { font-size: 0.7rem; vertical-align: middle; }
+.net-dot.online { color: #6fd08a; }
+.net-dot.offline { color: var(--red); }
+.net-dot.connecting { color: var(--gold); }
+.room-code { font-family: var(--serif); color: var(--gold); letter-spacing: 0.12em; }
+.menu-cards { display: grid; gap: 8px; width: 100%; }
+.menu-cards .panel h2 { margin-bottom: 4px; }
+.lobby { display: grid; grid-template-columns: auto 1fr; gap: 12px; align-items: center; flex: none; }
+.qr { width: min(132px, 30vw); aspect-ratio: 1; background: #f4ead2; border-radius: 10px; padding: 4px; }
+.qr svg { width: 100%; height: 100%; display: block; }
+.lobby-info .hint { text-align: left; }
+.room-big { font-family: var(--serif); font-size: clamp(2rem, 7dvh, 2.8rem); letter-spacing: 0.18em; color: var(--gold); margin: 2px 0; }
+.tag.phone { background: rgba(60, 44, 20, 0.85); color: var(--gold); display: inline-flex; align-items: center; cursor: default; }
+.name-fixed { flex: 1; padding: 8px 10px; min-height: 40px; display: flex; align-items: center; gap: 4px; }
+.wait-list { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.wait-row { display: grid; grid-template-columns: auto 1fr auto auto; gap: 8px; align-items: center; padding: 8px 12px; background: var(--panel); border: 1px solid var(--gold-soft); border-radius: 12px; }
+.wait-name { font-weight: 600; }
+.code-input { text-transform: uppercase; letter-spacing: 0.3em; font-family: var(--serif); font-size: 1.4rem; text-align: center; }
+.join-panel { display: flex; flex-direction: column; gap: 8px; }
+.role-slot { touch-action: none; user-select: none; -webkit-user-select: none; cursor: pointer; }
+.role-slot .card { --card-w: var(--card-main); }

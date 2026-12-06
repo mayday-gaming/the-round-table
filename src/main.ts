@@ -20,132 +20,49 @@ import {
 import { makeFlipCard, makeCard, CardKind } from './cards';
 import { startBackground } from './bg';
 import { startDrone, sfxFlip, sfxBell, sfxHeart, sfxCoin, setMuted, isMuted } from './audio';
+import {
+  h, render, act, refit, sleep, button, clicked, heading, chooseOpt, setStatusHook,
+} from './ui';
+import { renderRequest, Req, PickRes, Line } from './requests';
+import { Room, ClientState, NetKind, newRoomCode, netKindFromUrl } from './net';
+import { runClient } from './client';
+import qrcode from 'qrcode-generator';
 
 const rng = Math.random;
-const stage = document.getElementById('stage')!;
 const bg = startBackground(document.getElementById('bg') as HTMLCanvasElement);
-
-// ---------- piccoli helper DOM ----------
-
-type Child = Node | string | null | undefined | false;
-
-function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', ...children: Child[]): HTMLElementTagNameMap[K] {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  for (const c of children) if (c) e.append(c);
-  return e;
-}
-
-/** È un pulsante (o una riga di soli pulsanti) da mettere nella barra azioni in basso? */
-function isAction(n: Child): n is HTMLElement {
-  if (!(n instanceof HTMLElement)) return false;
-  if (n instanceof HTMLButtonElement) return n.classList.contains('btn');
-  return n.classList.contains('row') && [...n.children].every((c) => c instanceof HTMLButtonElement);
-}
-
-/**
- * Ogni schermata occupa esattamente lo schermo: contenuto al centro (scorre solo
- * dentro se serve) e pulsanti principali fissi in basso, sotto il pollice.
- */
-function render(...children: Child[]) {
-  stage.replaceChildren();
-  const list = children.filter(Boolean) as (Node | string)[];
-  const actions: HTMLElement[] = [];
-  while (list.length && isAction(list[list.length - 1] as Child)) actions.unshift(list.pop() as HTMLElement);
-  const body = h('div', 'body', ...list);
-  const bar = h('div', 'actions', ...actions);
-  const wrap = h('div', 'screen', body, bar);
-  stage.append(wrap);
-  updateStatus();
-  requestAnimationFrame(() => fitBody(body));
-  return wrap;
-}
-
-/** Aggiunge pulsanti alla barra in basso della schermata corrente. */
-function act(...btns: HTMLElement[]) {
-  stage.querySelector('.actions')?.append(...btns);
-  refit();
-}
-
-function refit() {
-  const body = stage.querySelector<HTMLElement>('.body');
-  if (body) requestAnimationFrame(() => fitBody(body));
-}
-
-/** Se il contenuto non entra, il corpo diventa scorrevole e allineato in alto. */
-function fitBody(body: HTMLElement) {
-  body.classList.toggle('overflow', body.scrollHeight > body.clientHeight + 2);
-}
 
 function updateStatus() {
   const el = document.getElementById('status');
   if (!el) return;
   if (!game) {
-    el.textContent = '';
+    el.textContent = room ? `Stanza ${room.code}` : '';
     return;
   }
   el.replaceChildren(
+    ...(room ? [h('span', 'room-code', room.code), h('span', 'dot', '·')] : []),
     h('span', '', `Giorno ${game.round}`),
     h('span', 'dot', '·'),
     h('span', 'gold', `${game.pot.toLocaleString('it-IT')} €`),
     h('span', 'dot', '·'),
     h('span', '', `${alive(game).length} al tavolo`),
   );
+  scheduleSync();
 }
-
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-
-function button(label: string, cls = 'btn'): HTMLButtonElement {
-  const b = h('button', cls, label);
-  b.type = 'button';
-  return b;
-}
-
-function clicked(b: HTMLElement): Promise<void> {
-  return new Promise((res) => b.addEventListener('click', () => res(), { once: true }));
-}
-
-function heading(text: string, sub?: string) {
-  return h('header', 'heading', h('h1', '', text), sub ? h('p', 'sub', sub) : null);
-}
+setStatusHook(updateStatus);
 
 function potBadge(_g: Game): null {
   updateStatus();
   return null;
 }
 
-
-/** Lista di nomi come pulsanti: ritorna l'id scelto. */
+/** Lista di nomi come pulsanti (con le stelle di credibilità): ritorna l'id scelto. */
 function choosePlayer(players: Player[], label: string): { el: HTMLElement; done: Promise<number> } {
-  let resolve!: (n: number) => void;
-  const done = new Promise<number>((r) => (resolve = r));
-  const list = h('div', 'choices');
-  for (const p of players) {
-    const st = game ? stars(game, p.id) : '';
-    const b = button(st ? `${p.name} ${st}` : p.name, 'choice');
-    b.addEventListener('click', () => resolve(p.id), { once: true });
-    list.append(b);
-  }
-  return { el: h('div', 'choose', h('p', 'label', label), list), done };
+  return chooseOpt(players.map((p) => ({ id: p.id, name: withStars(p) })), label);
 }
 
-/** Carte come scelta (es. Oro / Sabotaggio). */
-function chooseCard<T extends string>(options: { value: T; kind: CardKind; disabled?: boolean }[]): { el: HTMLElement; done: Promise<T> } {
-  let resolve!: (v: T) => void;
-  const done = new Promise<T>((r) => (resolve = r));
-  const row = h('div', 'card-row');
-  for (const o of options) {
-    const c = makeCard(o.kind, { disabled: o.disabled });
-    if (!o.disabled) {
-      c.classList.add('pickable');
-      c.addEventListener('click', () => {
-        sfxFlip();
-        resolve(o.value);
-      }, { once: true });
-    }
-    row.append(c);
-  }
-  return { el: row, done };
+function withStars(p: Player): string {
+  const st = game ? stars(game, p.id) : '';
+  return st ? `${p.name} ${st}` : p.name;
 }
 
 // ---------- stato della sessione ----------
@@ -153,8 +70,15 @@ function chooseCard<T extends string>(options: { value: T; kind: CardKind; disab
 let game: Game;
 let humans: Player[] = [];
 let discussionSeconds = 180;
+/** stanza online: null se si gioca passandosi il telefono */
+let room: Room | null = null;
+/** testo di fase mandato ai telefoni */
+let phaseMsg = '';
+let overMsg: string | null = null;
 
-const soloHuman = () => humans.filter((p) => p.alive).length <= 1 && humans.length <= 1;
+/** Partita in solitaria: un solo umano e nessun telefono collegato. */
+const soloHuman = () => humans.length <= 1;
+const isRemote = (p: Player) => !!room && !!p.remote;
 
 /** Schermata "passa il telefono". Con un solo umano si salta. */
 async function passTo(p: Player, why: string) {
@@ -163,7 +87,7 @@ async function passTo(p: Player, why: string) {
   render(
     h('div', 'pass',
       h('div', 'pass-icon', '⟲'),
-      h('p', 'pass-label', 'Passa il telefono a'),
+      h('p', 'pass-label', room ? 'Tocca a chi gioca da questo schermo:' : 'Passa il telefono a'),
       h('h1', 'pass-name', p.name),
       h('p', 'sub', why),
       h('p', 'hint', 'Gli altri distolgano lo sguardo.'),
@@ -174,15 +98,139 @@ async function passTo(p: Player, why: string) {
   sfxFlip();
 }
 
-async function privateDone(text = 'Fatto, copri lo schermo') {
-  const b = button(text, 'btn ghost');
-  act(b);
-  await clicked(b);
+// ---------- scelte segrete: qui o sul telefono del giocatore ----------
+
+interface IO {
+  ask<T>(req: Req): Promise<T>;
+}
+
+/**
+ * Esegue il turno segreto di ogni giocatore umano. Chi ha il telefono lo
+ * gioca lì, tutti in contemporanea; chi gioca da questo schermo lo fa a
+ * turno, passandosi il dispositivo. Se un telefono non risponde, l'host
+ * può giocare quel turno da qui.
+ */
+async function runTurns<R>(players: Player[], why: string, turn: (p: Player, io: IO) => Promise<R>): Promise<Map<number, R>> {
+  const out = new Map<number, R>();
+  const remotes = players.filter(isRemote);
+  const locals = players.filter((p) => !isRemote(p));
+  const pending = new Map<number, { req: Req; resolve: (v: unknown) => void; cancel: () => void }>();
+  const takenOver = new Set<number>();
+  const finished = new Set<number>();
+  let wake: () => void = () => undefined;
+
+  const localIO = (p: Player): IO => ({ ask: <T>(req: Req) => renderRequest(p.name, req) as Promise<T> });
+  const remoteIO = (p: Player): IO => ({
+    ask: <T>(req: Req) => {
+      if (takenOver.has(p.id)) return renderRequest(p.name, req) as Promise<T>;
+      return new Promise<T>((resolve) => {
+        const a = room!.ask<T>(p.id, req);
+        pending.set(p.id, { req, resolve: resolve as (v: unknown) => void, cancel: a.cancel });
+        wake();
+        void a.promise.then((v) => {
+          if (pending.get(p.id)?.req !== req) return;
+          pending.delete(p.id);
+          resolve(v);
+          wake();
+        });
+      });
+    },
+  });
+
+  // i telefoni partono subito, in parallelo
+  const runs = new Map<number, Promise<void>>();
+  for (const p of remotes) {
+    runs.set(p.id, turn(p, remoteIO(p)).then((r) => {
+      out.set(p.id, r);
+      finished.add(p.id);
+      wake();
+    }));
+  }
+  // chi è qui gioca a turno
+  for (const p of locals) {
+    await passTo(p, why);
+    out.set(p.id, await turn(p, localIO(p)));
+  }
+  // poi si aspettano i telefoni (con la possibilità di giocare al loro posto)
+  while (remotes.some((p) => !finished.has(p.id))) {
+    const takeover = await new Promise<number | null>((resolve) => {
+      wake = () => resolve(null);
+      const waiting = remotes.filter((p) => !finished.has(p.id));
+      render(
+        heading('In attesa dei telefoni', why),
+        h('div', 'wait-list', ...waiting.map((p) => {
+          const online = room!.online(p.id);
+          const b = button('Gioca qui', 'btn small ghost');
+          b.addEventListener('click', () => resolve(p.id), { once: true });
+          return h('div', 'wait-row',
+            h('span', `net-dot ${online ? 'online' : 'offline'}`, '●'),
+            h('span', 'wait-name', p.name),
+            h('span', 'hint', pending.has(p.id) ? (online ? 'sta scegliendo…' : 'telefono scollegato') : '…'),
+            b);
+        })),
+        h('p', 'hint', 'Se un telefono si è spento, «Gioca qui» fa giocare quel turno da questo schermo.'),
+      );
+    });
+    if (takeover === null) continue;
+    const p = byId(game, takeover);
+    const pend = pending.get(p.id);
+    takenOver.add(p.id);
+    if (!pend) continue;
+    pend.cancel();
+    pending.delete(p.id);
+    await passTo(p, why);
+    pend.resolve(await renderRequest(p.name, pend.req));
+    // il resto del turno continua da qui (le richieste successive si mostrano su questo schermo)
+    await runs.get(p.id);
+  }
+  await Promise.all(runs.values());
+  return out;
+}
+
+/** Un solo turno segreto. */
+async function askOne<T>(p: Player, why: string, req: Req): Promise<T> {
+  const r = await runTurns([p], why, (_p, io) => io.ask<T>(req));
+  return r.get(p.id) as T;
+}
+
+// ---------- sincronizzazione dei telefoni ----------
+
+let syncTimer: number | undefined;
+function scheduleSync() {
+  if (!room) return;
+  clearTimeout(syncTimer);
+  syncTimer = window.setTimeout(() => room?.pushAll(), 150);
+}
+
+function clientState(seat: number): ClientState | null {
+  if (!game) return null;
+  const p = game.players[seat];
+  if (!p) return null;
+  const mates = p.role === 'traditore' ? aliveTraitors(game).filter((t) => t.id !== p.id).map((t) => t.name) : [];
+  return {
+    phase: phaseMsg,
+    day: game.round,
+    pot: game.pot,
+    alive: alive(game).map((x) => x.name),
+    name: p.name,
+    role: p.role,
+    mates,
+    item: p.item,
+    out: p.alive ? null : p.fate === 'bandito' ? 'Sei stato bandito: ora guardi e basta, ma puoi ancora parlare… se il tavolo te lo permette.' : 'Sei stato ucciso dai Traditori. Resta a guardare.',
+    over: overMsg,
+  };
+}
+
+function setPhase(msg: string) {
+  phaseMsg = msg;
+  scheduleSync();
 }
 
 // ---------- SETUP ----------
 
-interface SetupSeat extends Seat { el?: HTMLElement }
+interface SetupSeat extends Seat {
+  token?: string;
+}
 
 function loadSeats(): SetupSeat[] {
   try {
@@ -197,13 +245,18 @@ function loadSeats(): SetupSeat[] {
 
 function saveSeats(seats: Seat[]) {
   try {
-    localStorage.setItem('tavolo.seats', JSON.stringify(seats));
+    localStorage.setItem('tavolo.seats', JSON.stringify(seats.filter((x) => !x.remote)));
   } catch { /* niente */ }
 }
 
 async function setup(): Promise<Game> {
-  const seats = loadSeats();
+  const seats: SetupSeat[] = loadSeats();
+  if (room) {
+    // con i telefoni, di solito nessuno gioca da questo schermo: si parte dai bot
+    for (let i = seats.length - 1; i >= 0; i--) if (!seats[i].isBot && !seats[i].name.trim()) seats.splice(i, 1);
+  }
   let traitorsChoice = 0; // 0 = automatico
+  let unsub: () => void = () => undefined;
 
   return new Promise((resolve) => {
     const list = h('div', 'seats');
@@ -232,9 +285,38 @@ async function setup(): Promise<Game> {
       }
     };
 
+    /** i telefoni entrati nella stanza diventano posti al tavolo */
+    const syncRoom = () => {
+      if (!room) return;
+      for (const m of room.members) {
+        if (!seats.some((x) => x.token === m.token)) {
+          // il telefono prende il posto di un bot, se il tavolo è pieno
+          if (seats.length >= MAX_PLAYERS) {
+            const bot = seats.findIndex((x) => x.isBot);
+            if (bot >= 0) seats.splice(bot, 1);
+          }
+          if (seats.length < MAX_PLAYERS) seats.push({ name: m.name, isBot: false, remote: true, token: m.token });
+        }
+      }
+      for (let i = seats.length - 1; i >= 0; i--) {
+        const t = seats[i].token;
+        if (seats[i].remote && !room.members.some((m) => m.token === t)) seats.splice(i, 1);
+      }
+      redraw();
+    };
+
     const redraw = () => {
       list.replaceChildren();
       seats.forEach((s, i) => {
+        if (s.remote && room) {
+          const online = room.members.find((m) => m.token === s.token)?.link;
+          const del = button('✕', 'icon-btn');
+          del.title = 'Togli dalla stanza';
+          del.addEventListener('click', () => room!.kick(s.token!));
+          list.append(h('div', 'seat', h('span', 'tag phone', '📱 Telefono'),
+            h('span', 'name-fixed', h('span', `net-dot ${online ? 'online' : 'offline'}`, '●'), ` ${s.name}`), del));
+          return;
+        }
         const input = h('input', 'name-input');
         input.value = s.name;
         input.placeholder = s.isBot ? 'Nome del bot' : 'Nome giocatore';
@@ -255,12 +337,13 @@ async function setup(): Promise<Game> {
         list.append(h('div', 'seat', toggle, input, del));
       });
       const nh = seats.filter((s) => !s.isBot).length;
-      counter.textContent = `${seats.length} · ${nh} ${nh === 1 ? 'amico' : 'amici'}, ${seats.length - nh} bot`;
+      const np = seats.filter((s) => s.remote).length;
+      counter.textContent = `${seats.length} · ${nh} ${nh === 1 ? 'amico' : 'amici'}${np ? ` (${np} 📱)` : ''}, ${seats.length - nh} bot`;
       addHuman.disabled = addBot.disabled = seats.length >= MAX_PLAYERS;
       refreshTraitors();
     };
 
-    const addHuman = button('+ Amico', 'btn small');
+    const addHuman = button(room ? '+ Amico qui' : '+ Amico', 'btn small');
     const addBot = button('+ Bot', 'btn small ghost');
     addHuman.addEventListener('click', () => {
       seats.push({ name: '', isBot: false });
@@ -275,15 +358,23 @@ async function setup(): Promise<Game> {
 
     const err = h('p', 'error');
     start.addEventListener('click', () => {
-      const clean = seats.map((s, i) => ({ name: s.name.trim() || (s.isBot ? `Bot ${i + 1}` : ''), isBot: s.isBot }));
+      const clean = seats.map((s, i) => ({ name: s.name.trim() || (s.isBot ? `Bot ${i + 1}` : ''), isBot: s.isBot, remote: !!s.remote, token: s.token }));
       if (clean.some((s) => !s.name)) return void (err.textContent = 'Dai un nome a ogni amico.');
       const names = clean.map((s) => s.name.toLowerCase());
       if (new Set(names).size !== names.length) return void (err.textContent = 'Due giocatori hanno lo stesso nome.');
       if (!clean.some((s) => !s.isBot)) return void (err.textContent = 'Serve almeno un giocatore umano.');
+      if (clean.length < MIN_PLAYERS) return void (err.textContent = `Servono almeno ${MIN_PLAYERS} posti: aggiungi bot.`);
       saveSeats(clean);
       startDrone();
       const t = traitorsChoice || defaultTraitors(clean.length);
-      resolve(createGame(clean, t, rng));
+      const g = createGame(clean, t, rng);
+      if (room) {
+        for (const m of room.members) m.seat = clean.findIndex((x) => x.token === m.token);
+        for (const m of room.members) if (m.seat !== null && m.seat < 0) m.seat = null;
+        room.started = true;
+      }
+      unsub();
+      resolve(g);
     });
 
     const rules = button('Come si gioca', 'btn ghost small');
@@ -291,8 +382,9 @@ async function setup(): Promise<Game> {
     const scr = render(
       h('div', 'setup-head', makeCard('retro'), h('div', '',
         h('h1', 'setup-title', 'Il Tavolo Rotondo'),
-        h('p', 'sub', 'Fedeli contro Traditori. Amici e bot, un solo telefono.'),
+        h('p', 'sub', room ? 'Fedeli contro Traditori. Ognuno col suo telefono.' : 'Fedeli contro Traditori. Amici e bot, un solo telefono.'),
       )),
+      room ? lobbyPanel(room) : null,
       h('div', 'panel seats-panel',
         h('div', 'panel-head', h('h2', '', 'Al tavolo'), counter),
         list,
@@ -306,8 +398,32 @@ async function setup(): Promise<Game> {
       h('div', 'row', rules, start),
     );
     scr.classList.add('setup');
-    redraw();
+    if (room) {
+      unsub = room.onChange(syncRoom);
+      syncRoom();
+    } else redraw();
   });
+}
+
+function joinUrl(r: Room): string {
+  return `${location.origin}${location.pathname}?join=${r.code}${r.kind === 'local' ? '&net=local' : ''}`;
+}
+
+/** Codice e QR della stanza: i telefoni entrano da qui. */
+function lobbyPanel(r: Room): HTMLElement {
+  const qr = qrcode(0, 'M');
+  qr.addData(joinUrl(r));
+  qr.make();
+  const img = h('div', 'qr');
+  img.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+  return h('div', 'panel lobby',
+    img,
+    h('div', 'lobby-info',
+      h('p', 'hint', 'Inquadra il QR col telefono, oppure apri il gioco e scegli «Entra in una stanza» con il codice:'),
+      h('p', 'room-big', r.code),
+      h('p', 'hint', r.kind === 'local' ? 'Modalità test (stesso browser).' : 'I telefoni si collegano direttamente a questo schermo.'),
+    ),
+  );
 }
 
 function showRules() {
@@ -316,7 +432,8 @@ function showRules() {
     h('div', 'notebook',
       h('h2', '', 'Come si gioca'),
       h('ol', 'rules-list',
-      h('li', '', 'In più amici: un solo telefono. Per le scelte segrete (ruolo, missione, voto, notte) ve lo passate quando il gioco lo chiede; al Tavolo Rotondo lo mettete al centro e ogni azione chiede «chi parla?».'),
+      h('li', '', 'Ognuno col suo telefono: «Crea una stanza» su uno schermo da mettere al centro, gli altri inquadrano il QR (o «Entra in una stanza» col codice). Le scelte segrete arrivano sul telefono di ognuno; tutto il resto si guarda sullo schermo del tavolo.'),
+      h('li', '', 'Un solo telefono: per le scelte segrete ve lo passate quando il gioco lo chiede; al Tavolo Rotondo lo mettete al centro e ogni azione chiede «chi parla?».'),
       h('li', '', 'Ognuno riceve in segreto una carta: Fedele o Traditore. I Traditori si conoscono tra loro.'),
       h('li', '', 'Missione: il capo missione (a turno) sceglie una squadra di circa metà tavolo. Solo la squadra gioca carte coperte: l\'Oro riempie il montepremi, il Sabotaggio (solo Traditori) lo svuota. Se c\'è un sabotaggio, il colpevole è per forza in squadra.'),
       h('li', '', 'Premi segreti a chi ha dato oro: Scudo (salva da un omicidio), Pugnale (voto doppio), Lanterna (di notte illumini due persone e scopri se tra loro c\'è un Traditore).'),
@@ -417,29 +534,12 @@ async function revealRoles() {
   act(go);
   await clicked(go);
 
-  for (const p of humans) {
-    await passTo(p, 'Scopri il tuo ruolo.');
-    const card = makeFlipCard(p.role, {});
-    const info = h('div', 'private-info');
-    const tap = h('p', 'hint', 'Tocca la carta per girarla');
-    render(heading(p.name, 'La tua carta'), card.el, tap, info);
-    await clicked(card.el);
-    card.flip();
-    sfxFlip();
-    tap.remove();
-    if (p.role === 'traditore') {
-      sfxBell(true);
-      const mates = aliveTraitors(game).filter((t) => t.id !== p.id);
-      info.append(
-        h('p', 'story red', mates.length ? `I tuoi compagni nelle ombre: ${mates.map((m) => m.name).join(', ')}.` : 'Sei l\'unico Traditore. Nessuno deve saperlo.'),
-        h('p', 'hint', 'Di notte sceglierete chi uccidere. In missione puoi sabotare.'),
-      );
-    } else {
-      info.append(h('p', 'story', 'Sei Fedele. Trova i Traditori prima che trovino te.'));
-    }
-    await sleep(500);
-    await privateDone();
-  }
+  setPhase('Guarda il tuo ruolo');
+  await runTurns(humans, 'Scopri il tuo ruolo.', (p, io) => io.ask({
+    t: 'role',
+    role: p.role,
+    mates: p.role === 'traditore' ? aliveTraitors(game).filter((t) => t.id !== p.id).map((t) => t.name) : [],
+  }));
 }
 
 // ---------- EVENTO DEL GIORNO ----------
@@ -572,24 +672,23 @@ async function missionPhase() {
 // ---------- Le prove ----------
 
 /** Raccoglie le carte Oro/Sabotaggio della squadra (in ordine). */
-async function collectCards(m: Mission, order: number[], timing: boolean, note?: (p: Player) => HTMLElement | null) {
+async function collectCards(m: Mission, order: number[], timing: boolean, note?: (p: Player) => string) {
   const plays: Record<number, MissionPlay> = {};
   const quality: Record<number, number> = {};
-  for (const id of order) {
-    const p = byId(game, id);
-    if (p.isBot) {
-      plays[p.id] = botMissionPlay(game, p, rng, order);
-      quality[p.id] = timing ? botQuality(p, rng) : 1;
-      continue;
-    }
-    await passTo(p, 'Gioca la tua carta missione.');
-    const choice = chooseCard<MissionPlay>([
-      { value: 'oro', kind: 'oro' },
-      { value: 'sabotaggio', kind: 'sabotaggio', disabled: p.role !== 'traditore' },
-    ]);
-    render(heading(p.name, m.name), note?.(p) ?? null, h('p', 'hint', 'Scegli una carta. Nessuno la vedrà direttamente.'), choice.el);
-    plays[p.id] = await choice.done;
-    quality[p.id] = timing && plays[p.id] === 'oro' ? await timingGame(p, m) : 1;
+  const people = order.map((id) => byId(game, id));
+  for (const p of people.filter((x) => x.isBot)) {
+    plays[p.id] = botMissionPlay(game, p, rng, order);
+    quality[p.id] = timing ? botQuality(p, rng) : 1;
+  }
+  setPhase(`Missione: ${m.name}`);
+  const res = await runTurns(people.filter((x) => !x.isBot), 'Gioca la tua carta missione.', async (p, io) => {
+    const play = await io.ask<MissionPlay>({ t: 'card', title: m.name, note: note?.(p), canSabotage: p.role === 'traditore' });
+    const q = timing && play === 'oro' ? await io.ask<number>({ t: 'timing', title: m.name, traitor: p.role === 'traditore' }) : 1;
+    return { play, q };
+  });
+  for (const [id, r] of res) {
+    plays[id] = r.play;
+    quality[id] = r.q;
   }
   return { plays, quality };
 }
@@ -696,7 +795,7 @@ async function missionBoats(m: Mission, squad: number[]): Promise<MissionResult>
   await clicked(go);
   const { plays } = await collectCards(m, squad, false, (p) => {
     const b = boats.find((x) => x.includes(p.id))!;
-    return h('p', 'story', `Sei in barca con ${names(b.filter((x) => x !== p.id))}.`);
+    return `Sei in barca con ${names(b.filter((x) => x !== p.id))}.`;
   });
   const contrib: Record<number, { value: number; fail: boolean; penalized?: boolean }> = {};
   for (const id of squad) contrib[id] = { value: plays[id] === 'sabotaggio' ? 0 : 1, fail: plays[id] === 'sabotaggio', penalized: true };
@@ -719,27 +818,26 @@ async function missionBoats(m: Mission, squad: number[]): Promise<MissionResult>
 async function missionRiddles(m: Mission, squad: number[]): Promise<MissionResult> {
   const pool = shuffle(RIDDLES, rng);
   const answers: { id: number; q: string; given: string; ok: boolean }[] = [];
-  for (const [i, id] of squad.entries()) {
-    const [q, right, w1, w2] = pool[i % pool.length];
+  const riddleOf = new Map(squad.map((id, i) => [id, pool[i % pool.length]]));
+  const humansIn: Player[] = [];
+  for (const id of squad) {
+    const [q, right, w1, w2] = riddleOf.get(id)!;
     const p = byId(game, id);
     if (p.isBot) {
       const ok = botRiddle(p, rng);
       answers.push({ id, q, given: ok ? right : pick([w1, w2], rng), ok });
-      continue;
-    }
-    await passTo(p, 'Il tuo indovinello.');
-    const given = await new Promise<string>((resolve) => {
-      const list = h('div', 'opt-list');
-      for (const o of shuffle([right, w1, w2], rng)) {
-        const b = button(o, 'opt');
-        b.addEventListener('click', () => resolve(o), { once: true });
-        list.append(b);
-      }
-      render(heading(p.name, m.name), h('p', 'riddle', `«${q}»`), list,
-        p.role === 'traditore' ? h('p', 'hint red', 'Puoi sbagliare apposta… ma la risposta sarà letta davanti a tutti.') : h('p', 'hint', 'La tua risposta sarà letta davanti a tutti.'));
-    });
-    answers.push({ id, q, given, ok: given === right });
+    } else humansIn.push(p);
   }
+  setPhase(`Missione: ${m.name}`);
+  const given = await runTurns(humansIn, 'Il tuo indovinello.', (p, io) => {
+    const [q, right, w1, w2] = riddleOf.get(p.id)!;
+    return io.ask<string>({ t: 'riddle', title: m.name, q, options: shuffle([right, w1, w2], rng), traitor: p.role === 'traditore' });
+  });
+  for (const p of humansIn) {
+    const [q, right] = riddleOf.get(p.id)!;
+    answers.push({ id: p.id, q, given: given.get(p.id)!, ok: given.get(p.id) === right });
+  }
+  answers.sort((x, y) => squad.indexOf(x.id) - squad.indexOf(y.id));
   const contrib: Record<number, { value: number; fail: boolean }> = {};
   for (const a of answers) contrib[a.id] = { value: a.ok ? 1 : 0, fail: !a.ok };
   const flags = answers.filter((a) => !a.ok).map((a) => ({ ids: [a.id], why: `ha sbagliato l'indovinello di "${m.name}"`, weight: 0.9 }));
@@ -753,53 +851,16 @@ async function missionRiddles(m: Mission, squad: number[]): Promise<MissionResul
   return res;
 }
 
-function memoryGame(p: Player, m: Mission): Promise<number> {
-  return new Promise((resolve) => {
-    const seq = Array.from({ length: 5 }, () => pick(RUNES, rng));
-    const show = h('div', 'runes', ...seq.map((r) => h('span', 'rune', r)));
-    const info = h('p', 'story', 'Memorizza la sequenza…');
-    render(heading(p.name, m.name), info, show,
-      p.role === 'traditore' ? h('p', 'hint red', 'Puoi sbagliare apposta… ma il punteggio sarà pubblico.') : h('p', 'hint', 'Il tuo punteggio sarà pubblico.'));
-    setTimeout(() => {
-      const typed: string[] = [];
-      const slots = h('div', 'runes', ...seq.map(() => h('span', 'rune empty', '·')));
-      const pad = h('div', 'rune-pad', ...RUNES.map((r) => {
-        const b = button(r, 'rune-btn');
-        b.addEventListener('click', () => {
-          if (typed.length >= seq.length) return;
-          typed.push(r);
-          const slot = slots.children[typed.length - 1] as HTMLElement;
-          slot.textContent = r;
-          slot.classList.remove('empty');
-          sfxFlip();
-          if (typed.length === seq.length) {
-            const score = typed.filter((t, i) => t === seq[i]).length / seq.length;
-            info.textContent = `Punteggio: ${Math.round(score * 5)}/5`;
-            info.className = `big ${score >= 0.8 ? 'gold' : score < 0.5 ? 'red' : ''}`;
-            setTimeout(() => resolve(score), 1100);
-          }
-        });
-        return b;
-      }));
-      info.textContent = 'Ripeti la sequenza:';
-      show.replaceWith(slots);
-      slots.after(pad);
-      refit();
-    }, 2600);
-  });
-}
-
 async function missionMemory(m: Mission, squad: number[]): Promise<MissionResult> {
   const scores: Record<number, number> = {};
   for (const id of squad) {
     const p = byId(game, id);
-    if (p.isBot) {
-      scores[id] = Math.round(botQuality(p, rng) * 5) / 5;
-      continue;
-    }
-    await passTo(p, 'La prova di memoria.');
-    scores[id] = await memoryGame(p, m);
+    if (p.isBot) scores[id] = Math.round(botQuality(p, rng) * 5) / 5;
   }
+  setPhase(`Missione: ${m.name}`);
+  const got = await runTurns(squad.map((id) => byId(game, id)).filter((p) => !p.isBot), 'La prova di memoria.', (p, io) =>
+    io.ask<number>({ t: 'memory', title: m.name, seq: Array.from({ length: 5 }, () => pick(RUNES, rng)), runes: RUNES, traitor: p.role === 'traditore' }));
+  for (const [id, sc] of got) scores[id] = sc;
   const contrib: Record<number, { value: number; fail: boolean }> = {};
   for (const id of squad) contrib[id] = { value: scores[id], fail: scores[id] < 0.5 };
   const flags = squad.filter((id) => scores[id] < 0.5).map((id) => ({ ids: [id], why: `ha fatto ${Math.round(scores[id] * 5)}/5 alla prova di memoria`, weight: 0.8 }));
@@ -832,75 +893,23 @@ async function missionWitness(m: Mission, squad: number[]): Promise<MissionResul
     h('p', 'story', res.sabotages ? `${res.sabotages} ${res.sabotages === 1 ? 'sabotaggio' : 'sabotaggi'} tra: ${names(squad)}.` : `Nessun sabotaggio da ${names(squad)}.`),
     h('p', 'hint', 'Ora ognuno della squadra vedrà in segreto la carta di un compagno. Poi potrà dirlo al tavolo… o mentire.'),
   ]);
-  for (const id of squad) {
-    const p = byId(game, id);
-    if (p.isBot) continue;
-    const seen: MissionPlay = plays[pairs[id]] === 'sabotaggio' && byId(game, pairs[id]).role === 'traditore' ? 'sabotaggio' : 'oro';
-    game.witness = [...(game.witness ?? []), { round: game.round, by: id, target: pairs[id], seen }];
-    await passTo(p, 'Hai visto qualcosa.');
-    const card = makeFlipCard(seen, { subtitle: `carta di ${nm(pairs[id])}` });
-    render(heading(p.name, 'Testimone'), card.el, h('p', 'story', `Hai visto la carta di ${nm(pairs[id])}.`),
-      h('p', 'hint', 'Al Tavolo puoi dirlo con «Accusa» o «Difendi», oppure tacere. Solo tu sai la verità.'));
-    await sleep(350);
-    card.flip();
-    sfxFlip();
-    await privateDone();
+  const witnesses = squad.map((id) => byId(game, id)).filter((p) => !p.isBot);
+  for (const p of witnesses) {
+    const seen: MissionPlay = plays[pairs[p.id]] === 'sabotaggio' && byId(game, pairs[p.id]).role === 'traditore' ? 'sabotaggio' : 'oro';
+    game.witness = [...(game.witness ?? []), { round: game.round, by: p.id, target: pairs[p.id], seen }];
   }
-  return res;
-}
-
-/**
- * Minigioco della missione: ferma la lancetta nella zona d'oro.
- * Più sei preciso, più oro porti. Un Traditore può sbagliare apposta.
- */
-function timingGame(p: Player, m: Mission): Promise<number> {
-  return new Promise((resolve) => {
-    const track = h('div', 'tg-track');
-    const zone = h('div', 'tg-zone');
-    const sweet = h('div', 'tg-sweet');
-    const needle = h('div', 'tg-needle');
-    track.append(zone, sweet, needle);
-    const verdict = h('p', 'big', '');
-    const stop = button('FERMA!');
-    const roleHint = p.role === 'traditore'
-      ? h('p', 'hint red', 'Sei un Traditore: puoi anche sbagliare apposta. Nessuno vedrà chi.')
-      : h('p', 'hint', 'Più vicino al centro, più oro porti al montepremi.');
-    render(heading(p.name, m.name), h('p', 'story', 'Ferma la lancetta nella zona d\'oro.'), track, verdict, roleHint, stop);
-    // velocità diversa ogni volta, accelera mentre aspetti
-    let pos = rng();
-    let dir = rng() < 0.5 ? 1 : -1;
-    let speed = 0.55 + rng() * 0.35;
-    let last = performance.now();
-    let running = true;
-    const frame = (now: number) => {
-      if (!running) return;
-      const dt = Math.min(0.05, (now - last) / 1000);
-      last = now;
-      speed += dt * 0.08;
-      pos += dir * speed * dt;
-      if (pos > 1) { pos = 2 - pos; dir = -1; }
-      if (pos < 0) { pos = -pos; dir = 1; }
-      needle.style.left = `${pos * 100}%`;
-      requestAnimationFrame(frame);
-    };
-    requestAnimationFrame(frame);
-    const finish = async () => {
-      if (!running) return;
-      running = false;
-      const off = Math.abs(pos - 0.5);
-      const q = off < 0.05 ? 1 : off < 0.15 ? 0.75 : off < 0.28 ? 0.45 : 0.15;
-      const label = q === 1 ? 'Perfetto!' : q >= 0.75 ? 'Ottimo' : q >= 0.45 ? 'Così così' : 'Mancato…';
-      verdict.textContent = `${label} ${Math.round(q * 100)}%`;
-      verdict.className = `big ${q >= 0.75 ? 'gold' : q < 0.45 ? 'red' : ''}`;
-      if (q >= 0.75) sfxCoin();
-      else sfxHeart();
-      stop.disabled = true;
-      await sleep(1100);
-      resolve(q);
-    };
-    stop.addEventListener('click', finish);
-    track.addEventListener('pointerdown', finish);
+  await runTurns(witnesses, 'Hai visto qualcosa.', (p, io) => {
+    const w = game.witness!.find((x) => x.by === p.id && x.round === game.round)!;
+    return io.ask({
+      t: 'reveal', title: 'Testimone',
+      card: { kind: w.seen, sub: `carta di ${nm(w.target)}`, flip: true },
+      lines: [
+        { text: `Hai visto la carta di ${nm(w.target)}.` },
+        { text: 'Al Tavolo puoi dirlo con «Accusa» o «Difendi», oppure tacere. Solo tu sai la verità.', cls: 'hint' },
+      ],
+    });
   });
+  return res;
 }
 
 // ---------- TAVOLO ROTONDO ----------
@@ -1350,41 +1359,47 @@ async function discussion() {
   document.querySelectorAll('.sheet-overlay').forEach((o) => o.remove());
 }
 
+function voteReq(v: Player, candidates: number[], title: string, chainLines: Line[] = []): Req {
+  return {
+    t: 'pick', title, label: 'Scrivi un nome sulla lavagnetta:',
+    options: candidates.filter((id) => id !== v.id).map((id) => ({ id, name: withStars(byId(game, id)) })),
+    lines: chainLines,
+    dagger: v.item === 'pugnale',
+  };
+}
+
 async function collectVotes(candidates: number[], voters: Player[], title: string): Promise<Ballot[]> {
   const ballots: Ballot[] = [];
   const chain = game.event === 'catena';
   const sofar = new Map<number, number>();
-  const order = chain ? shuffle(voters, rng) : voters;
-  for (const v of order) {
+  setPhase('Si vota: chi bandire?');
+  if (!chain) {
+    // voto segreto: tutti i telefoni votano insieme
+    for (const v of voters.filter((x) => x.isBot)) ballots.push(botBallot(game, v, candidates, rng));
+    const got = await runTurns(voters.filter((x) => !x.isBot), 'Vota chi bandire.', (v, io) => io.ask<PickRes>(voteReq(v, candidates, title)));
+    for (const v of voters.filter((x) => !x.isBot)) {
+      const r = got.get(v.id)!;
+      ballots.push({ voter: v.id, target: r.id, useDagger: r.dagger });
+    }
+    return ballots;
+  }
+  // voto a catena: uno alla volta, ognuno vede i voti già dati
+  for (const v of shuffle(voters, rng)) {
     if (v.isBot) {
-      const b = botBallot(game, v, candidates, rng, chain ? sofar : undefined);
+      const b = botBallot(game, v, candidates, rng, sofar);
       ballots.push(b);
       sofar.set(b.target, (sofar.get(b.target) ?? 0) + 1);
       continue;
     }
-    await passTo(v, 'Vota chi bandire.');
-    let useDagger = false;
-    const extras: HTMLElement[] = [];
-    if (v.item === 'pugnale') {
-      const t = button('Usa il Pugnale: voto doppio', 'btn small ghost');
-      t.addEventListener('click', () => {
-        useDagger = !useDagger;
-        t.classList.toggle('active', useDagger);
-        t.textContent = useDagger ? '🗡 Pugnale pronto: voto doppio' : 'Usa il Pugnale: voto doppio';
-      });
-      extras.push(h('div', 'dagger', makeCard('pugnale'), t));
-    }
-    const ch = choosePlayer(candidates.filter((id) => id !== v.id).map((id) => byId(game, id)), 'Scrivi un nome sulla lavagnetta:');
-    const chainInfo = chain && ballots.length
-      ? h('div', 'panel brief', h('p', '', h('b', '', 'Voto a catena — finora: ')),
-        h('p', '', [...sofar.entries()].sort((a, b) => b[1] - a[1]).map(([t, n]) => `${nm(t)} ${n}`).join(' · ')),
-        h('p', 'hint', ballots.map((b) => `${nm(b.voter)} → ${nm(b.target)}`).join(', ')))
-      : null;
-    render(heading(v.name, title), chainInfo, ...extras, ch.el);
-    const target = await ch.done;
-    ballots.push({ voter: v.id, target, useDagger });
-    sofar.set(target, (sofar.get(target) ?? 0) + 1);
-    sfxFlip();
+    const chainLines: Line[] = ballots.length
+      ? [
+        { text: `Voto a catena — finora: ${[...sofar.entries()].sort((a, b) => b[1] - a[1]).map(([t, n]) => `${nm(t)} ${n}`).join(' · ')}`, cls: 'story' },
+        { text: ballots.map((b) => `${nm(b.voter)} → ${nm(b.target)}`).join(', '), cls: 'hint' },
+      ]
+      : [];
+    const r = await askOne<PickRes>(v, 'Vota chi bandire.', voteReq(v, candidates, title, chainLines));
+    ballots.push({ voter: v.id, target: r.id, useDagger: r.dagger });
+    sofar.set(r.id, (sofar.get(r.id) ?? 0) + 1);
   }
   return ballots;
 }
@@ -1573,54 +1588,70 @@ async function nightPhase(): Promise<{ morning: MorningResult; suspicions: Recor
   const go = button('Buonanotte');
   render(
     heading('Cala la notte', mode === 'tregua' ? 'Luna piena: stanotte nessuno morirà.' : mode === 'reclutamento' ? 'Stanotte le ombre cercano un nuovo alleato.' : 'Ognuno torna nella propria stanza.'),
-    h('p', 'story', 'Tutti, uno alla volta, prenderanno il telefono: così nessuno capisce chi è un Traditore.'),
+    h('p', 'story', room
+      ? 'Ognuno guarda il proprio telefono. Chi gioca da questo schermo lo prende a turno.'
+      : 'Tutti, uno alla volta, prenderanno il telefono: così nessuno capisce chi è un Traditore.'),
     go,
   );
   await clicked(go);
+  setPhase('È notte: guarda il tuo telefono');
 
   const suspicions: Record<number, number> = {};
   const picks: Record<number, number> = {};
-  for (const p of alive(game)) {
-    if (p.isBot) {
-      suspicions[p.id] = botSuspicionPick(game, p, rng);
-      if (p.item === 'lanterna') {
-        botLantern(game, p, rng);
-        p.item = null;
-      }
-      if (p.role === 'traditore' && mode !== 'tregua') picks[p.id] = botMurderPick(game, p, rng);
-      continue;
+  for (const p of alive(game).filter((x) => x.isBot)) {
+    suspicions[p.id] = botSuspicionPick(game, p, rng);
+    if (p.item === 'lanterna') {
+      botLantern(game, p, rng);
+      p.item = null;
     }
-    await passTo(p, 'È notte. Prendi il telefono.');
-    const others = alive(game).filter((x) => x.id !== p.id);
-    const s = choosePlayer(others, 'Di chi sospetti? (anonimo, domattina si saprà il più sussurrato)');
-    const info = h('div', 'private-info');
-    if (p.item === 'scudo') info.append(h('div', 'dagger', makeCard('scudo'), h('p', 'story', 'Hai uno Scudo: se stanotte ti colpiscono, sopravvivi.')));
-    if (p.item === 'lanterna') info.append(h('div', 'dagger', makeCard('lanterna'), h('p', 'story', 'Hai una Lanterna: tra poco potrai illuminare due persone.')));
-    if (p.item === 'pugnale') info.append(h('div', 'dagger', makeCard('pugnale'), h('p', 'story', 'Hai un Pugnale: al prossimo Tavolo il tuo voto può valere doppio.')));
-    render(heading(p.name, 'Notte'), info, s.el);
-    suspicions[p.id] = await s.done;
-    sfxFlip();
+    if (p.role === 'traditore' && mode !== 'tregua') picks[p.id] = botMurderPick(game, p, rng);
+  }
+  const opts = (list: Player[]) => list.map((x) => ({ id: x.id, name: withStars(x) }));
+  const ITEM_LINE: Record<string, Line> = {
+    scudo: { text: 'Hai uno Scudo: se stanotte ti colpiscono, sopravvivi.' },
+    lanterna: { text: 'Hai una Lanterna: tra poco potrai illuminare due persone.' },
+    pugnale: { text: 'Hai un Pugnale: al prossimo Tavolo il tuo voto può valere doppio.' },
+  };
 
-    if (p.item === 'lanterna') await useLantern(p);
+  await runTurns(alive(game).filter((x) => !x.isBot), 'È notte. Prendi il telefono.', async (p, io) => {
+    const others = alive(game).filter((x) => x.id !== p.id);
+    const s = await io.ask<PickRes>({
+      t: 'pick', title: 'Notte', label: 'Di chi sospetti? (anonimo, domattina si saprà il più sussurrato)',
+      options: opts(others),
+      cards: p.item ? [{ kind: p.item }] : [],
+      lines: p.item ? [ITEM_LINE[p.item]] : [],
+    });
+    suspicions[p.id] = s.id;
+
+    if (p.item === 'lanterna' && others.length >= 2) {
+      const a = await io.ask<PickRes>({ t: 'pick', title: 'La Lanterna', label: 'Illumina la prima persona:', options: opts(others), cards: [{ kind: 'lanterna' }] });
+      const b = await io.ask<PickRes>({ t: 'pick', title: 'La Lanterna', label: `Prima: ${nm(a.id)}. Ora la seconda:`, options: opts(others.filter((x) => x.id !== a.id)), cards: [{ kind: 'lanterna' }] });
+      p.item = null;
+      const hit = lanternCheck(game, a.id, b.id);
+      await io.ask({
+        t: 'reveal', title: 'La luce rivela…',
+        card: { kind: hit ? 'traditore' : 'fedele', title: hit ? 'OMBRA' : 'LUCE', sub: `${nm(a.id)} e ${nm(b.id)}` },
+        lines: [
+          { text: hit ? `Tra ${nm(a.id)} e ${nm(b.id)} c'è almeno un Traditore. Non sai chi dei due.` : `${nm(a.id)} e ${nm(b.id)} sono entrambi Fedeli.`, cls: hit ? 'story red' : 'story' },
+          { text: 'Questa informazione è solo tua. Usala bene, oppure bluffa.', cls: 'hint' },
+        ],
+      });
+    }
 
     if (p.role === 'traditore' && mode === 'tregua') {
-      render(heading(p.name, 'Il covo dei Traditori'), makeCard('traditore'), h('p', 'story', 'La luna è troppo chiara: stanotte le ombre restano ferme. Domani si torna a caccia.'));
-      await privateDone();
+      await io.ask({ t: 'reveal', title: 'Il covo dei Traditori', card: { kind: 'traditore' }, lines: [{ text: 'La luna è troppo chiara: stanotte le ombre restano ferme. Domani si torna a caccia.' }] });
     } else if (p.role === 'traditore') {
       const mates = aliveTraitors(game).filter((t) => t.id !== p.id);
-      const faithful = alive(game).filter((x) => x.role === 'fedele');
-      const verb = mode === 'reclutamento' ? 'Chi vuoi reclutare con la lettera?' : 'Chi uccidete stanotte?';
-      const ch = choosePlayer(faithful, verb);
-      render(
-        heading(p.name, 'Il covo dei Traditori'),
-        h('div', 'card-row', makeCard('traditore', { subtitle: mates.length ? `con ${mates.map((m) => m.name).join(', ')}` : 'da solo' })),
-        mates.some((m) => m.isBot) ? h('p', 'hint', 'I compagni bot sceglieranno da soli: decide la maggioranza, poi la sorte.') : null,
-        ch.el,
-      );
-      picks[p.id] = await ch.done;
-      sfxHeart();
+      const r = await io.ask<PickRes>({
+        t: 'pick', title: 'Il covo dei Traditori',
+        label: mode === 'reclutamento' ? 'Chi vuoi reclutare con la lettera?' : 'Chi uccidete stanotte?',
+        options: opts(alive(game).filter((x) => x.role === 'fedele')),
+        cards: [{ kind: 'traditore', sub: mates.length ? `con ${mates.map((m) => m.name).join(', ')}` : 'da solo' }],
+        lines: mates.some((m) => m.isBot) ? [{ text: 'I compagni bot sceglieranno da soli: decide la maggioranza, poi la sorte.', cls: 'hint' }] : [],
+      });
+      picks[p.id] = r.id;
     }
-  }
+  });
 
   const target = traitorsTarget(picks, rng);
   let morning;
@@ -1632,64 +1663,30 @@ async function nightPhase(): Promise<{ morning: MorningResult; suspicions: Recor
   return { morning, suspicions };
 }
 
-/** Lanterna: scegli due persone, scopri se tra loro c'è almeno un Traditore. */
-async function useLantern(p: Player) {
-  const others = alive(game).filter((x) => x.id !== p.id);
-  if (others.length < 2) return;
-  const first = choosePlayer(others, 'Illumina la prima persona:');
-  render(heading(p.name, 'La Lanterna'), makeCard('lanterna'), first.el);
-  const a = await first.done;
-  const second = choosePlayer(others.filter((x) => x.id !== a), `Prima: ${nm(a)}. Ora la seconda:`);
-  render(heading(p.name, 'La Lanterna'), makeCard('lanterna'), second.el);
-  const b = await second.done;
-  p.item = null;
-  const hit = lanternCheck(game, a, b);
-  sfxBell(hit);
-  render(
-    heading(p.name, 'La luce rivela…'),
-    makeCard(hit ? 'traditore' : 'fedele', { title: hit ? 'OMBRA' : 'LUCE', subtitle: `${nm(a)} e ${nm(b)}` }),
-    h('p', `story ${hit ? 'red' : ''}`, hit
-      ? `Tra ${nm(a)} e ${nm(b)} c'è almeno un Traditore. Non sai chi dei due.`
-      : `${nm(a)} e ${nm(b)} sono entrambi Fedeli.`),
-    h('p', 'hint', 'Questa informazione è solo tua. Usala bene, oppure bluffa.'),
-  );
-  await privateDone();
-}
-
 async function letterPhase(target: number) {
   const t = byId(game, target);
-  let accepted: boolean;
+  let accepted = false;
   if (t.isBot) {
     accepted = botAcceptsRecruit(rng);
   } else {
-    accepted = false;
-    // tutti gli umani "controllano la posta", così non si capisce chi ha ricevuto la lettera
-    for (const p of alive(game).filter((x) => !x.isBot)) {
-      await passTo(p, 'Controlla sotto la porta.');
-      if (p.id === target) {
-        const yes = button('Accetto il mantello', 'btn red');
-        const no = button('Rifiuto', 'btn ghost');
-        const card = makeFlipCard('lettera', { subtitle: 'per te' });
-        render(
-          heading(p.name, 'Una lettera sigillata'),
-          card.el,
-          h('p', 'story', '«Unisciti a noi e diventa un Traditore. Se rifiuti, stanotte non vedrai l\'alba.»'),
-          h('div', 'row', yes, no),
-        );
-        await sleep(300);
-        card.flip();
-        sfxFlip();
-        accepted = await Promise.race([clicked(yes).then(() => true), clicked(no).then(() => false)]);
-        if (accepted) {
-          const mates = aliveTraitors(game).map((m) => m.name).join(', ');
-          render(heading(p.name, 'Benvenuto nelle ombre'), makeCard('traditore'), h('p', 'story red', `I tuoi compagni: ${mates}.`));
-          await privateDone();
-        }
-      } else {
-        render(heading(p.name, 'Sotto la porta'), makeCard('vuoto', { title: 'NIENTE', subtitle: 'nessuna lettera per te' }));
-        await privateDone();
+    // passando il telefono, tutti "controllano la posta" per non far capire chi ha ricevuto la lettera;
+    // con i telefoni personali basta chiedere a chi l'ha ricevuta
+    const checkers = alive(game).filter((x) => !x.isBot && (x.id === target || !isRemote(x)));
+    const mates = aliveTraitors(game).map((m) => m.name).join(', ');
+    await runTurns(checkers, 'Controlla sotto la porta.', async (p, io) => {
+      if (p.id !== target) {
+        await io.ask({ t: 'reveal', title: 'Sotto la porta', card: { kind: 'vuoto', title: 'NIENTE', sub: 'nessuna lettera per te' }, lines: [] });
+        return;
       }
-    }
+      const v = await io.ask<string>({
+        t: 'choice', title: 'Una lettera sigillata',
+        card: { kind: 'lettera', sub: 'per te', flip: true },
+        lines: [{ text: '«Unisciti a noi e diventa un Traditore. Se rifiuti, stanotte non vedrai l\'alba.»' }],
+        options: [{ value: 'si', label: 'Accetto il mantello', cls: 'red' }, { value: 'no', label: 'Rifiuto', cls: 'ghost' }],
+      });
+      accepted = v === 'si';
+      if (accepted) await io.ask({ t: 'reveal', title: 'Benvenuto nelle ombre', card: { kind: 'traditore' }, lines: [{ text: `I tuoi compagni: ${mates}.`, cls: 'story red' }] });
+    });
   }
   return resolveRecruit(game, target, accepted);
 }
@@ -1752,18 +1749,13 @@ async function fireVote(): Promise<boolean> {
     go,
   );
   await clicked(go);
-  const votes: boolean[] = [];
-  for (const p of alive(game)) {
-    if (p.isBot) {
-      votes.push(botEndVote(game, p, rng));
-      continue;
-    }
-    await passTo(p, 'Il fuoco finale.');
-    const end = button('Basta: chiudiamo qui', 'btn');
-    const more = button('Bandiamo ancora', 'btn ghost');
-    render(heading(p.name, 'Il fuoco finale'), h('p', 'story', 'Credi che tra voi non ci siano più Traditori?'), h('div', 'row', end, more));
-    votes.push(await Promise.race([clicked(end).then(() => true), clicked(more).then(() => false)]));
-  }
+  const votes: boolean[] = alive(game).filter((p) => p.isBot).map((p) => botEndVote(game, p, rng));
+  setPhase('Il fuoco finale: decidi sul telefono');
+  const got = await runTurns(alive(game).filter((p) => !p.isBot), 'Il fuoco finale.', (_p, io) => io.ask<string>({
+    t: 'choice', title: 'Il fuoco finale', lines: [{ text: 'Credi che tra voi non ci siano più Traditori?' }],
+    options: [{ value: 'end', label: 'Basta: chiudiamo qui' }, { value: 'more', label: 'Bandiamo ancora', cls: 'ghost' }],
+  }));
+  for (const v of got.values()) votes.push(v === 'end');
   const ends = votes.filter(Boolean).length;
   const unanimous = ends === votes.length;
   const next = button(unanimous ? 'Rivelate i ruoli' : 'Di nuovo al tavolo');
@@ -1821,19 +1813,29 @@ type Phase =
   | { k: 'morning'; morning: MorningResult; suspicions: Record<number, number> }
   | { k: 'end'; winner: 'fedeli' | 'traditori' };
 
+interface SavedRoom {
+  code: string;
+  kind: NetKind;
+  members: { token: string; name: string; seat: number | null }[];
+}
+
 interface Save {
   v: 1;
   game: Game;
   phase: Phase;
   discussionSeconds: number;
   savedAt: number;
+  room?: SavedRoom;
 }
 
 const SAVE_KEY = 'tavolo.save';
 
 function saveGame(phase: Phase) {
   try {
-    const data: Save = { v: 1, game, phase, discussionSeconds, savedAt: Date.now() };
+    const data: Save = {
+      v: 1, game, phase, discussionSeconds, savedAt: Date.now(),
+      room: room ? { code: room.code, kind: room.kind, members: room.members.map((m) => ({ token: m.token, name: m.name, seat: m.seat })) } : undefined,
+    };
     localStorage.setItem(SAVE_KEY, JSON.stringify(data));
   } catch { /* spazio pieno o storage bloccato: si gioca lo stesso */ }
 }
@@ -1876,6 +1878,7 @@ async function askResume(save: Save): Promise<boolean> {
       h('p', '', `Montepremi: ${g.pot.toLocaleString('it-IT')} €`),
       h('div', 'alive-list', ...g.players.map((p) => h('span', `chip ${p.isBot ? 'bot' : ''} ${p.alive ? '' : 'gone'}`, p.name))),
       h('p', 'hint', 'Si riparte dall\'inizio della fase in cui eravate. Le scelte segrete di quella fase vanno rifatte.'),
+      save.room ? h('p', 'hint', `Stanza ${save.room.code}: i telefoni si ricollegano da soli.`) : null,
     ),
     resume,
     fresh,
@@ -1889,12 +1892,78 @@ async function askResume(save: Save): Promise<boolean> {
   return Promise.race([clicked(sure).then(() => false), clicked(back).then(() => true)]);
 }
 
+// ---------- STANZA ONLINE ----------
+
+/** Apre la stanza (riprovando se il codice è ancora occupato da una sessione precedente). */
+async function openRoom(code: string, kind: NetKind, keepCode: boolean): Promise<Room | null> {
+  render(heading('Apro la stanza…', keepCode ? `Codice ${code}` : ''), h('p', 'hint', 'Un attimo: preparo il collegamento con i telefoni.'));
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const r = new Room(code, kind);
+    r.stateFor = clientState;
+    try {
+      await r.open();
+      return r;
+    } catch (e) {
+      r.close();
+      const taken = String((e as { type?: string })?.type ?? e).includes('unavailable-id');
+      if (taken && !keepCode) code = newRoomCode();
+      else if (!taken && attempt >= 1) break;
+      await sleep(2500);
+    }
+  }
+  const ok = button('Gioca su questo telefono');
+  render(
+    heading('Stanza non disponibile', 'Niente collegamento con i telefoni'),
+    h('p', 'story', 'Non riesco a raggiungere il servizio che mette in contatto i telefoni. Controlla la connessione a internet.'),
+    h('p', 'hint', 'Intanto puoi giocare passandovi questo telefono.'),
+    ok,
+  );
+  await clicked(ok);
+  return null;
+}
+
+type MenuChoice = 'local' | 'host' | 'join';
+
+async function mainMenu(): Promise<MenuChoice> {
+  const local = button('Passa e gioca', 'btn');
+  const host = button('Crea una stanza', 'btn');
+  const join = button('Entra in una stanza', 'btn ghost');
+  const rules = button('Come si gioca', 'btn small ghost');
+  rules.addEventListener('click', showRules);
+  render(
+    h('div', 'title-card', makeCard('retro')),
+    heading('Il Tavolo Rotondo', 'Fedeli contro Traditori'),
+    h('div', 'menu-cards',
+      h('div', 'panel', h('h2', '', '📱 Ognuno col suo telefono'), h('p', 'hint', 'Questo schermo va al centro del tavolo; gli amici entrano con il loro telefono da QR o codice. Le scelte segrete si fanno in contemporanea.')),
+      h('div', 'panel', h('h2', '', '🔄 Un solo telefono'), h('p', 'hint', 'Vi passate questo telefono per le scelte segrete. Funziona anche senza internet, anche da soli contro i bot.')),
+    ),
+    rules,
+    host,
+    local,
+    join,
+  );
+  return Promise.race([
+    clicked(local).then(() => 'local' as const),
+    clicked(host).then(() => 'host' as const),
+    clicked(join).then(() => 'join' as const),
+  ]);
+}
+
+/** A fine partita la stanza resta aperta: i telefoni tornano in sala d'attesa. */
+function roomToLobby() {
+  if (!room) return;
+  room.started = false;
+  for (const m of room.members) m.seat = null;
+  room.pushAll();
+}
+
 // ---------- CICLO DI GIOCO ----------
 
 async function playOnce() {
   bg.setNight(false);
   const nbBtn = document.getElementById('notebook')!;
   nbBtn.hidden = true;
+  phaseMsg = '';
 
   let phase: Phase = { k: 'roles' };
   const saved = loadGame();
@@ -1902,22 +1971,56 @@ async function playOnce() {
     game = saved.game;
     discussionSeconds = saved.discussionSeconds;
     phase = saved.phase;
+    if (saved.room && !room) {
+      room = await openRoom(saved.room.code, saved.room.kind, true);
+      if (room) {
+        room.members = saved.room.members.map((m) => ({ ...m, link: null, lastSeen: 0 }));
+        room.started = true;
+      } else for (const p of game.players) p.remote = false; // senza rete si continua passandosi il telefono
+    }
     startDrone();
   } else {
     clearSave();
+    game = undefined as unknown as Game;
+    if (!room) {
+      const choice = await mainMenu();
+      if (choice === 'join') {
+        await runClient(netKindFromUrl(), '');
+        return new Promise<void>(() => undefined); // da qui in poi questo dispositivo è un telefono-giocatore
+      }
+      if (choice === 'host') room = await openRoom(newRoomCode(), netKindFromUrl(), false);
+    }
     game = await setup();
   }
   nbBtn.hidden = false;
   humans = game.players.filter((p) => !p.isBot);
+  room?.pushAll();
+
+  const PHASE_MSG: Record<Phase['k'], string> = {
+    roles: 'Guarda il tuo ruolo',
+    mission: 'Missione: guardate lo schermo del tavolo',
+    table: 'Tavolo Rotondo: parlate, accusate, difendetevi',
+    fire: 'Il fuoco finale',
+    night: 'È notte',
+    morning: 'Colazione: chi manca?',
+    end: 'Fine',
+  };
 
   for (;;) {
     if (phase.k === 'end') {
       clearSave();
       nbBtn.hidden = true;
-      return endScreen(phase.winner);
+      phaseMsg = phase.winner === 'traditori' ? 'I Traditori vincono' : 'I Fedeli vincono';
+      overMsg = phaseMsg;
+      scheduleSync();
+      await endScreen(phase.winner);
+      overMsg = null;
+      roomToLobby();
+      return;
     }
     saveGame(phase);
     bg.setNight(phase.k === 'night');
+    setPhase(PHASE_MSG[phase.k]);
 
     switch (phase.k) {
       case 'roles':
@@ -1938,6 +2041,7 @@ async function playOnce() {
         break;
       }
       case 'table': {
+        setPhase(PHASE_MSG.table);
         await roundTable();
         const w = checkWinner(game);
         if (w) phase = { k: 'end', winner: w };
@@ -1954,6 +2058,7 @@ async function playOnce() {
         break;
       }
       case 'morning': {
+        setPhase(PHASE_MSG.morning);
         await morningPhase(phase.morning, phase.suspicions);
         const w = checkWinner(game);
         phase = w ? { k: 'end', winner: w } : { k: 'mission' };
@@ -1986,7 +2091,13 @@ function setupChrome() {
 }
 
 setupChrome();
-(async () => {
-  for (;;) await playOnce();
-})();
+const joinCode = new URLSearchParams(location.search).get('join');
+if (joinCode) {
+  // arrivati dal QR: questo dispositivo è il telefono di un giocatore
+  void runClient(netKindFromUrl(), joinCode);
+} else {
+  (async () => {
+    for (;;) await playOnce();
+  })();
+}
 

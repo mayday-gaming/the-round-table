@@ -4,7 +4,8 @@
 
 Gioco di carte 2D da browser ispirato a *The Traitors*: Fedeli contro Traditori, attorno allo stesso tavolo.
 
-- **Pass-and-play**: amici sullo stesso telefono, che si passano il dispositivo per le scelte segrete.
+- **Stanza online**: uno schermo al centro del tavolo (tablet, TV, telefono) e ognuno entra col proprio telefono da QR o codice di 4 lettere. Ruolo, carte, voti e scelte notturne arrivano sul telefono di ognuno, tutti in contemporanea. I telefoni si collegano direttamente allo schermo del tavolo (WebRTC via PeerJS): nessun server di gioco. Se un telefono si spegne, si riaggancia da solo; se non torna, lo schermo del tavolo può giocare quel turno al suo posto.
+- **Pass-and-play**: amici sullo stesso telefono, che si passano il dispositivo per le scelte segrete. Funziona anche offline.
 - **Bot**: riempiono i posti vuoti. Puoi giocare da solo (tu + bot) o in gruppo misto.
 - **Salvataggio automatico**: la partita si salva a ogni fase; se chiudi e riapri, compare "Riprendi la partita".
 - Carte, sfondo e suoni generati in codice (Canvas 2D + Web Audio): nessun asset esterno.
@@ -38,7 +39,12 @@ npm install
 npm run dev          # server locale
 npm test             # logica + 600 partite simulate di soli bot
 npm run build        # build per GitHub Pages (base /the-round-table/)
-npm run build:single # un unico file HTML autonomo
+npm run build:single # un unico file HTML autonomo (solo passa-e-gioca: la stanza online richiede la rete)
+```
+
+Per provare la stanza senza rete, in più schede dello stesso browser: aggiungi `?net=local` all'indirizzo dello schermo del tavolo.
+
+```bash
 ```
 
 Stack: TypeScript, Vite, Canvas 2D, Web Audio. Deploy automatico su GitHub Pages da `main`.

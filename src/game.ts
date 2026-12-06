@@ -13,6 +13,8 @@ export interface Player {
   item: Item | null;
   wasRecruited: boolean;
   isBot: boolean;
+  /** gioca dal proprio telefono (stanza online) */
+  remote?: boolean;
 }
 
 export interface Mission {
@@ -152,6 +154,7 @@ export function pick<T>(arr: T[], rng: Rng): T {
 export interface Seat {
   name: string;
   isBot: boolean;
+  remote?: boolean;
 }
 
 export function createGame(seats: Seat[], traitors: number, rng: Rng, finalSize?: number): Game {
@@ -172,6 +175,7 @@ export function createGame(seats: Seat[], traitors: number, rng: Rng, finalSize?
       item: null,
       wasRecruited: false,
       isBot: seats[id].isBot,
+      remote: !!seats[id].remote,
     })),
     pot: 0,
     round: 1,
