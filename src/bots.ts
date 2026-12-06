@@ -2,7 +2,7 @@
 // se traditori, i compagni). Niente imbrogli.
 import { personaOf, recordClaim, lastWitnessClaim, contradictionsOf, Contradiction } from './persona';
 import {
-  Game, Player, Rng, MissionPlay, Ballot, Role, MissionFlag, alive, aliveFaithful, byId, pick, shuffle,
+  Game, Player, Rng, MissionPlay, Ballot, Role, MissionFlag, Shadow, alive, aliveFaithful, byId, pick, shuffle,
 } from './game';
 
 
@@ -113,6 +113,7 @@ export function evidence(g: Game, target: number): string[] {
   const out: string[] = [];
   for (const c of contradictionsOf(g, target)) out.push(`si è contraddetto (${c.text.replace(/^\S+ /, '')})`);
   for (const r of g.history) {
+    for (const c of r.clues ?? []) if (c.target === target) out.push(`un indizio della notte punta su di lui («${c.text}»)`);
     if (r.mirror && r.mirror.id === target && r.mirror.play === 'sabotaggio') out.push('lo Specchio l\'ha mostrato mentre sabotava');
     for (const lw of r.lastWords ?? []) {
       const by = byId(g, lw.by);
@@ -223,6 +224,11 @@ export function botBallot(g: Game, bot: Player, candidates: number[], rng: Rng, 
 }
 
 function botBallotInner(g: Game, bot: Player, candidates: number[], rng: Rng): Ballot {
+  // i Traditori seguono il segnale delle ombre
+  if (bot.role === 'traditore' && g.signal && g.signal.round === g.round && candidates.includes(g.signal.target)
+    && g.signal.target !== bot.id && byId(g, g.signal.target).alive && rng() < 0.85) {
+    return { voter: bot.id, target: g.signal.target, useDagger: bot.item === 'pugnale' };
+  }
   let pool = candidates.filter((id) => id !== bot.id).map((id) => byId(g, id));
   if (bot.role === 'traditore') {
     const faithful = pool.filter((p) => p.role === 'fedele');
@@ -453,7 +459,7 @@ export function replyToBot(g: Game, human: Player, bot: Player, kind: HumanReply
 export function revealedRole(g: Game, id: number): Role | null {
   for (const r of g.history) {
     if (r.banished?.id === id) return r.banished.role;
-    if (r.murdered === id) return 'fedele';
+    if (r.murdered === id || r.poisonDeath === id || r.poisoned === id) return 'fedele';
   }
   return null;
 }
@@ -520,6 +526,7 @@ export function reputation(g: Game, id: number): Reputation {
       } else add(-0.5, `era nella squadra sabotata di "${r.mission.name}"`);
     }
     if (r.mirror?.id === id && r.mirror.play === 'sabotaggio') add(-6, "lo Specchio l'ha visto sabotare");
+    if (r.poisoned === id) add(4, 'i Traditori lo hanno avvelenato: è Fedele');
     for (const c of r.contradictions ?? []) if (c.by === id) add(-2.5 * c.weight, `si è contraddetto: ${c.text.replace(/^\S+ /, '')}`);
   }
   rep.plus.sort((a, b) => b.length - a.length);
@@ -584,4 +591,45 @@ export function learnFromClaim(g: Game, by: Player, target: number, claim: Missi
 /** Una contraddizione scoperta: i Fedeli ne tengono conto. */
 export function learnFromContradiction(g: Game, c: Contradiction) {
   for (const bot of bots(g)) if (bot.role === 'fedele' && bot.id !== c.by) bump(g, bot.id, c.by, 2.2 * c.weight);
+}
+
+// ---------- Traditori bot: le azioni d'ombra ----------
+
+/** Quanto il tavolo (i bot) sospetta di qualcuno, in media. */
+function tableSuspicion(g: Game, id: number): number {
+  const maps = Object.values(g.suspicion);
+  if (!maps.length) return 0;
+  return maps.reduce((t, m) => t + (m[id] ?? 0), 0) / maps.length;
+}
+
+/** Il Fedele più sospettato: incastrarlo o farlo votare è credibile. */
+export function likelyScapegoat(g: Game, rng: Rng): number | null {
+  const f = aliveFaithful(g);
+  if (!f.length) return null;
+  return shuffle(f, rng).sort((a, b) => tableSuspicion(g, b.id) - tableSuspicion(g, a.id))[0].id;
+}
+
+export function botShadow(g: Game, rng: Rng): Shadow {
+  const r = rng();
+  if (r < 0.55) {
+    const t = likelyScapegoat(g, rng);
+    return t === null ? { kind: 'none' } : { kind: 'frame', target: t };
+  }
+  if (r < 0.8) {
+    const f = aliveFaithful(g);
+    return f.length ? { kind: 'steal', target: pick(f, rng).id } : { kind: 'none' };
+  }
+  return { kind: 'none' };
+}
+
+export function botWantsPoison(rng: Rng): boolean {
+  return rng() < 0.2;
+}
+
+export function learnFromClue(g: Game, target: number) {
+  for (const bot of bots(g)) if (bot.role === 'fedele' && bot.id !== target) bump(g, bot.id, target, 1.0);
+}
+
+export function learnFromPoison(g: Game, target: number) {
+  for (const bot of bots(g)) if (bot.role === 'fedele') bump(g, bot.id, target, -4);
 }

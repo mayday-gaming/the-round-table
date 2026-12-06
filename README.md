@@ -32,6 +32,7 @@ Gioco di carte 2D da browser ispirato a *The Traitors*: Fedeli contro Traditori,
 - **Ultime parole e diario**: chi viene bandito lascia un nome prima di rivelare il ruolo; i bot uccisi lasciano un diario con il loro sospetto.
 - **Tavolo vivo**: i bot si accusano, si rispondono e si accodano; reagiscono quando vengono votati.
 - **Bot con carattere**: sospettoso 🦊, chiacchierone 🦜, freddo 🧊, permaloso 🦔, diplomatico 🕊, teatrale 🎭. Ognuno parla a modo suo, sbaglia più o meno nel giudicare e si lega al dito le accuse in modo diverso.
+- **Strumenti del Traditore**: ogni notte un'azione d'ombra (incastrare qualcuno con un indizio falso, identico a quelli veri del castello, oppure rubare un oggetto), la scelta tra omicidio e veleno (muore la mattina dopo, lo Scudo non basta) e un segnale segreto per il voto che solo i compagni vedono. I Fedeli possono vegliare e a volte sentono passi nei corridoi.
 - **Bugie da smascherare**: il gioco ricorda tutto ciò che viene dichiarato al tavolo e lo confronta con il taccuino. Chi cambia versione su una carta vista, si inventa un voto o vota chi aveva detto di difendere viene segnalato con una ⚠ contraddizione, che pesa sulla credibilità.
 
 ## Sviluppo

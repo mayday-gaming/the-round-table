@@ -5,6 +5,7 @@ import {
   resolveMurder, resolveRecruit, topSuspects, finalOutcome, nextMission, defaultTraitors,
   shuffle, pick, MIN_PLAYERS, MAX_PLAYERS, Winner, MorningResult, squadSize, nextLeader, record, lanternCheck, drawEvent, mirrorReveal, giveWitness, addLastWords,
   MissionResult, resolveMissionCustom, ropeBreak, makeBoats, witnessPairs,
+  Shadow, poisonTick, poisonPlayer, applyShadow, castleClue,
 } from './game';
 import {
   botMissionPlay, botSuspicionPick, botBallot, botMurderPick, botAcceptsRecruit, botEndVote,
@@ -12,7 +13,7 @@ import {
   botLantern, botAnswer, evidence, Question, botQuality, learnFromMirror, learnFromLastWords,
   botLastWordsTarget, diaryTarget, botOpinion, reactToAccusation, botDefense, botPollVote, replyToBot,
   HumanReply, reputation, stars, credibilityWeight, botRiddle, botWitness, botWitnessClaim, learnFromClaim,
-  learnFromContradiction,
+  learnFromContradiction, botWantsPoison, botShadow, likelyScapegoat, learnFromClue, learnFromPoison,
 } from './bots';
 import {
   MISSIONS, MURDER_LINES, SHIELD_LINES, WHISPER_LINE, BOT_NAMES, BOT_TALK, EVENTS, LAST_WORDS_BOT,
@@ -24,7 +25,7 @@ import { startDrone, sfxFlip, sfxBell, sfxHeart, sfxCoin, setMuted, isMuted } fr
 import {
   h, render, act, refit, sleep, button, clicked, heading, chooseOpt, setStatusHook,
 } from './ui';
-import { renderRequest, Req, PickRes, Line } from './requests';
+import { renderRequest, Req, PickRes, Line, CardSpec } from './requests';
 import { Room, ClientState, NetKind, newRoomCode, netKindFromUrl } from './net';
 import { runClient } from './client';
 import { assignPersonas, tagName, voice, recordClaim, checkVotesAgainstTrust, PERSONAS, Contradiction } from './persona';
@@ -442,7 +443,9 @@ function showRules() {
       h('li', '', 'Missione: il capo missione (a turno) sceglie una squadra di circa metà tavolo. Solo la squadra gioca carte coperte: l\'Oro riempie il montepremi, il Sabotaggio (solo Traditori) lo svuota. Se c\'è un sabotaggio, il colpevole è per forza in squadra.'),
       h('li', '', 'Premi segreti a chi ha dato oro: Scudo (salva da un omicidio), Pugnale (voto doppio), Lanterna (di notte illumini due persone e scopri se tra loro c\'è un Traditore).'),
       h('li', '', 'Tavolo Rotondo: telefono al centro, tutto è pubblico. Parlate a voce e usate i pulsanti: 🔍 Interroga un bot (anche «cosa pensi di…?»), ☝ Accusa qualcuno con una prova del taccuino o d\'istinto, ✋ Sondaggio per alzata di mano. Se un bot vi accusa, rispondete: «Che prove hai?» smaschera le accuse senza fondamento. Poi si vota in segreto e il bandito rivela il ruolo.'),
-      h('li', '', 'Notte: i Traditori uccidono un Fedele (lo Scudo lo salva). Se un Traditore è stato bandito, possono invece reclutare qualcuno con una lettera.'),
+      h('li', '', 'Notte: i Traditori uccidono un Fedele (lo Scudo lo salva) oppure lo avvelenano (muore la mattina dopo, lo Scudo non basta, ma tutti capiscono che era Fedele). Se un Traditore è stato bandito, possono invece reclutare qualcuno con una lettera.'),
+      h('li', '', 'Azione d\'ombra (una per notte): incastrare qualcuno con un indizio falso, che al mattino sembra identico agli indizi veri del castello, oppure rubargli un oggetto. I Traditori lasciano anche un segnale segreto: il nome da votare al Tavolo.'),
+      h('li', '', 'I Fedeli di notte possono vegliare: a volte sentono passi o voci vicino alla stanza di qualcuno. Più spesso è un Traditore… ma non sempre.'),
       h('li', '', 'Credibilità: se voti, accusi o alzi la mano contro qualcuno che poi si rivela Traditore, la tua credibilità sale (★ da +3, ★★ da +6); se te la prendi con un Fedele, scende. Con le stelle le tue accuse pesano di più, i bot ti credono quando neghi e seguono i tuoi sondaggi. Attenzione: anche un Traditore può guadagnarsi le stelle sacrificando un compagno.'),
       h('li', '', 'Finale: quando restate in pochi, si vota se chiudere il gioco. Se tutti dicono basta e c\'è ancora un Traditore, il montepremi è suo.'),
       ),
@@ -479,6 +482,10 @@ function openNotebook() {
     if (r.shielded) items.push(h('p', '', 'Notte: uno scudo ha salvato qualcuno'));
     if (r.recruited) items.push(h('p', 'red', 'Notte: una lettera è stata accettata'));
     for (const c of r.contradictions ?? []) items.push(h('p', 'red', `⚠ ${c.text}`));
+    if (r.poisoned !== undefined) items.push(h('p', '', `🧪 Avvelenato: ${nm(r.poisoned)} (Fedele)`));
+    if (r.poisonDeath !== undefined) items.push(h('p', '', `Morto per il veleno: ${nm(r.poisonDeath)}`));
+    if (r.theft) items.push(h('p', '', `🗝 Furto nella stanza di ${nm(r.theft.victim)}${r.theft.stolen ? '' : ' (niente da rubare)'}`));
+    for (const c of r.clues ?? []) items.push(h('p', '', `🔍 ${c.text}`));
     for (const a of r.accusations ?? []) items.push(h('p', '', `☝ ${nm(a.by)} accusa ${nm(a.target)}${a.reason ? `: ${a.reason}` : ' (sensazione)'}`));
     for (const pl of r.polls ?? []) items.push(h('p', '', `✋ Sondaggio su ${nm(pl.target)}: sì ${pl.yes.map(nm).join(', ') || '—'} · no ${pl.no.map(nm).join(', ') || '—'}`));
     for (const lw of r.lastWords ?? []) {
@@ -1011,6 +1018,8 @@ function dayBrief(): HTMLElement | null {
   if (today?.event && today.event !== 'calma') facts.push(`Evento: ${EVENTS.find((e) => e.id === today.event)!.name}.`);
   if (today?.mirror) facts.push(`Lo Specchio: ${nm(today.mirror.id)} aveva giocato ${today.mirror.play === 'sabotaggio' ? 'SABOTAGGIO' : 'Oro'}.`);
   for (const c of yesterday?.contradictions ?? []) facts.push(`⚠ ${c.text}.`);
+  if (yesterday?.poisoned !== undefined && byId(game, yesterday.poisoned).alive) facts.push(`🧪 ${nm(yesterday.poisoned)} è avvelenato: è Fedele e morirà domattina.`);
+  for (const c of yesterday?.clues ?? []) facts.push(`🔍 ${c.text}`);
   for (const lw of yesterday?.lastWords ?? []) facts.push(lw.kind === 'ucciso' ? `Il diario di ${nm(lw.by)} accusa ${nm(lw.target)}.` : `Le ultime parole di ${nm(lw.by)} accusano ${nm(lw.target)}.`);
   if (today?.mission) {
     const m = today.mission;
@@ -1438,10 +1447,14 @@ async function discussion() {
 }
 
 function voteReq(v: Player, candidates: number[], title: string, chainLines: Line[] = []): Req {
+  const sig = game.signal;
+  const signalLine: Line[] = v.role === 'traditore' && sig && sig.round === game.round && candidates.includes(sig.target) && sig.target !== v.id
+    ? [{ text: `🌑 Il segnale delle ombre: votate ${nm(sig.target)}.`, cls: 'story red' }]
+    : [];
   return {
     t: 'pick', title, label: 'Scrivi un nome sulla lavagnetta:',
     options: candidates.filter((id) => id !== v.id).map((id) => ({ id, name: withStars(byId(game, id)) })),
-    lines: chainLines,
+    lines: [...signalLine, ...chainLines],
     dagger: v.item === 'pugnale',
   };
 }
@@ -1695,6 +1708,10 @@ async function nightPhase(): Promise<{ morning: MorningResult; suspicions: Recor
 
   const suspicions: Record<number, number> = {};
   const picks: Record<number, number> = {};
+  let shadowMethod: string | null = null;
+  let shadow: Shadow | null = null;
+  let thief: number | null = null;
+  let signalTarget: number | null = null;
   for (const p of alive(game).filter((x) => x.isBot)) {
     suspicions[p.id] = botSuspicionPick(game, p, rng);
     if (p.item === 'lanterna') {
@@ -1735,29 +1752,127 @@ async function nightPhase(): Promise<{ morning: MorningResult; suspicions: Recor
       });
     }
 
-    if (p.role === 'traditore' && mode === 'tregua') {
-      await io.ask({ t: 'reveal', title: 'Il covo dei Traditori', card: { kind: 'traditore' }, lines: [{ text: 'La luna è troppo chiara: stanotte le ombre restano ferme. Domani si torna a caccia.' }] });
-    } else if (p.role === 'traditore') {
+    if (p.role === 'traditore') {
       const mates = aliveTraitors(game).filter((t) => t.id !== p.id);
-      const r = await io.ask<PickRes>({
-        t: 'pick', title: 'Il covo dei Traditori',
-        label: mode === 'reclutamento' ? 'Chi vuoi reclutare con la lettera?' : 'Chi uccidete stanotte?',
-        options: opts(alive(game).filter((x) => x.role === 'fedele')),
-        cards: [{ kind: 'traditore', sub: mates.length ? `con ${mates.map((m) => m.name).join(', ')}` : 'da solo' }],
-        lines: mates.some((m) => m.isBot) ? [{ text: 'I compagni bot sceglieranno da soli: decide la maggioranza, poi la sorte.', cls: 'hint' }] : [],
+      const covo: CardSpec = { kind: 'traditore', sub: mates.length ? `con ${mates.map((m) => m.name).join(', ')}` : 'da solo' };
+      if (mode === 'tregua') {
+        await io.ask({ t: 'reveal', title: 'Il covo dei Traditori', card: { kind: 'traditore' }, lines: [{ text: 'La luna è troppo chiara: stanotte niente omicidi né azioni d\'ombra. Potete solo lasciare il segnale per il voto.' }] });
+      } else {
+        // 1. come colpire
+        let how = 'kill';
+        if (mode === 'omicidio') {
+          how = await io.ask<string>({
+            t: 'choice', title: 'Il covo dei Traditori', card: covo,
+            lines: [{ text: 'Come colpite stanotte?' }],
+            options: [
+              { value: 'kill', label: '🗡 Omicidio — muore stanotte (lo Scudo può salvarlo)' },
+              { value: 'poison', label: '🧪 Veleno — muore domattina, lo Scudo non basta… ma tutti capiranno che era Fedele' },
+            ],
+          });
+        }
+        // 2. chi
+        const r = await io.ask<PickRes>({
+          t: 'pick', title: 'Il covo dei Traditori',
+          label: mode === 'reclutamento' ? 'Chi vuoi reclutare con la lettera?' : how === 'poison' ? 'Chi avvelenate?' : 'Chi uccidete stanotte?',
+          options: opts(alive(game).filter((x) => x.role === 'fedele')),
+          cards: [covo],
+          lines: mates.some((m) => m.isBot) ? [{ text: 'I compagni bot sceglieranno da soli: decide la maggioranza, poi la sorte.', cls: 'hint' }] : [],
+        });
+        picks[p.id] = r.id;
+        if (shadowMethod === null) shadowMethod = how;
+        // 3. l'azione d'ombra
+        const sh = await io.ask<string>({
+          t: 'choice', title: 'Azione d\'ombra', card: covo,
+          lines: [{ text: 'Una sola per notte, per tutta la squadra.' }],
+          options: [
+            { value: 'frame', label: '🕯 Incastra qualcuno — domattina si troverà un indizio falso su di lui' },
+            { value: 'steal', label: '🗝 Ruba un oggetto — Scudo e Lanterna si distruggono, il Pugnale passa a te' },
+            { value: 'none', label: 'Niente stanotte', cls: 'ghost' },
+          ],
+        });
+        if (sh !== 'none') {
+          const victim = await io.ask<PickRes>({
+            t: 'pick', title: sh === 'frame' ? 'Chi incastrate?' : 'A chi rubate?',
+            label: sh === 'frame' ? 'L\'indizio falso punterà su:' : 'Entrate nella stanza di:',
+            options: opts(others.filter((x) => sh === 'steal' ? x.role === 'fedele' : true)),
+          });
+          if (!shadow || shadow.kind === 'none') {
+            shadow = sh === 'frame' ? { kind: 'frame', target: victim.id } : { kind: 'steal', target: victim.id };
+            thief = p.id;
+          }
+        }
+      }
+      // 4. il segnale per il voto
+      const sig = await io.ask<string>({
+        t: 'choice', title: 'Il segnale delle ombre',
+        lines: [{ text: 'Domani al Tavolo, chi devono votare i Traditori? Solo i compagni lo vedranno.' }],
+        options: [
+          ...alive(game).filter((x) => x.role === 'fedele').map((x) => ({ value: String(x.id), label: withStars(x) })),
+          { value: 'none', label: 'Nessun segnale', cls: 'ghost' },
+        ],
       });
-      picks[p.id] = r.id;
+      if (sig !== 'none' && signalTarget === null) signalTarget = Number(sig);
+    } else {
+      // i Fedeli intanto possono vegliare: a volte si sente qualcosa
+      const v = await io.ask<string>({
+        t: 'choice', title: 'Notte',
+        lines: [{ text: 'Dormi o resti sveglio ad ascoltare i corridoi?' }],
+        options: [{ value: 'dormi', label: '😴 Dormo' }, { value: 'veglia', label: '🕯 Veglio' }],
+      });
+      if (v === 'veglia') {
+        const heard = rng() < 0.35 ? glimpse(p) : null;
+        await io.ask({
+          t: 'reveal', title: 'Nel buio',
+          lines: heard
+            ? [{ text: heard }, { text: 'Potrebbe non voler dire niente. Oppure tutto.', cls: 'hint' }]
+            : [{ text: 'Silenzio. Solo il vento tra le torri.' }],
+        });
+      }
     }
   });
 
+  // i Traditori bot decidono quello che gli umani non hanno deciso
+  const traitorBots = aliveTraitors(game).filter((x) => x.isBot);
+  if (traitorBots.length) {
+    if (shadowMethod === null && mode === 'omicidio') shadowMethod = botWantsPoison(rng) ? 'poison' : 'kill';
+    if (!shadow && mode !== 'tregua') {
+      shadow = botShadow(game, rng);
+      thief = traitorBots[0].id;
+    }
+    if (signalTarget === null) signalTarget = likelyScapegoat(game, rng);
+  }
+
+  // la notte si risolve: prima il veleno di ieri, poi le scelte di stanotte
+  const poisonDeath = poisonTick(game);
   const target = traitorsTarget(picks, rng);
-  let morning;
+  let morning: MorningResult;
   if (mode === 'reclutamento' && target !== null) {
     morning = await letterPhase(target);
+  } else if (mode !== 'tregua' && shadowMethod === 'poison' && target !== null) {
+    morning = resolveMurder(game, null);
+    morning.poisoned = poisonPlayer(game, target);
   } else {
     morning = resolveMurder(game, mode === 'tregua' ? null : target);
   }
+  morning.poisonDeath = poisonDeath;
+  if (mode !== 'tregua' && shadow) morning.theft = applyShadow(game, shadow, thief, rng).theft ?? null;
+  castleClue(game, rng);
+  morning.clues = record(game).clues ?? [];
+  game.signal = signalTarget === null ? null : { round: game.round + 1, target: signalTarget };
   return { morning, suspicions };
+}
+
+/** Chi veglia a volte sente passi: più spesso vicino a un Traditore, ma non sempre. */
+function glimpse(p: Player): string {
+  const traitors = aliveTraitors(game).filter((x) => x.id !== p.id);
+  const others = alive(game).filter((x) => x.id !== p.id);
+  const pool = traitors.length && rng() < 0.6 ? traitors : others;
+  const t = pick(pool, rng);
+  return pick([
+    `Hai sentito passi leggeri davanti alla stanza di ${t.name}, verso le tre.`,
+    `Hai visto una candela accesa nella stanza di ${t.name}, a notte fonda.`,
+    `Qualcuno sussurrava nel corridoio. Una voce ti è sembrata quella di ${t.name}.`,
+  ], rng);
 }
 
 async function letterPhase(target: number) {
@@ -1794,6 +1909,9 @@ async function morningPhase(m: MorningResult, suspicions: Record<number, number>
   if (whispers.ids.length === 1) record(game).whispers = whispers.ids;
   learnFromWhispers(game, whispers.ids);
   if (m.murdered !== null) learnFromMurder(game, m.murdered);
+  if (m.poisonDeath) learnFromMurder(game, m.poisonDeath);
+  if (m.poisoned) learnFromPoison(game, m.poisoned);
+  for (const c of m.clues ?? []) learnFromClue(game, c.target);
 
   const go = button('A colazione');
   render(heading('L\'alba', 'Tutti scendono a colazione... quasi tutti.'), go);
@@ -1820,11 +1938,53 @@ async function morningPhase(m: MorningResult, suspicions: Record<number, number>
     cardSlot.append(makeCard('lettera', { subtitle: 'accettata' }));
     sfxBell(true);
     text.append(h('p', 'story', 'Nessuno è morto stanotte. Ma una lettera è stata accettata: i Traditori sono di nuovo di più.'));
+  } else if (m.poisoned) {
+    text.append(h('p', 'story', 'Nessuno è morto stanotte…'));
   } else if (game.event === 'luna') {
     text.append(h('p', 'story', 'La luna piena ha vegliato su tutti. Nessuno manca a colazione.'));
-  } else {
+  } else if (!m.poisonDeath) {
     text.append(h('p', 'story', 'Nessuno manca a colazione. Strano.'));
   }
+  // il veleno di ieri
+  if (m.poisonDeath) {
+    await sleep(500);
+    const v = byId(game, m.poisonDeath);
+    const c = makeFlipCard('morte', { title: v.name, subtitle: 'il veleno ha fatto effetto' });
+    cardSlot.append(c.el);
+    await sleep(300);
+    c.flip();
+    sfxBell(true);
+    text.append(h('p', 'story red', `Il veleno ha fatto effetto: ${v.name} non si è più svegliato.`));
+  }
+  // il veleno di stanotte: la vittima vive un ultimo giorno
+  if (m.poisoned) {
+    await sleep(500);
+    const v = byId(game, m.poisoned);
+    cardSlot.append(makeCard('morte', { title: v.name, subtitle: 'avvelenato' }));
+    flash('rgba(60,140,60,0.25)', 800);
+    shake('soft');
+    text.append(
+      h('p', 'story red', `🧪 ${v.name} si sente male: è stato avvelenato. Morirà domattina, e nessuno Scudo può salvarlo.`),
+      h('p', 'hint', `I Traditori avvelenano solo i Fedeli: ${v.name} è sicuramente Fedele. Ascoltatelo bene, oggi.`),
+    );
+  }
+  // furto
+  if (m.theft) {
+    const v = byId(game, m.theft.victim);
+    text.append(h('p', 'story', m.theft.item
+      ? `🗝 Qualcuno è entrato nella stanza di ${v.name} e le ha rubato qualcosa.`
+      : `🗝 La stanza di ${v.name} è stata messa a soqquadro… ma non c'era niente da rubare.`));
+  }
+  // indizi: veri o piazzati dai Traditori, non si sa
+  for (const c of m.clues ?? []) {
+    await sleep(400);
+    const el = h('div', 'clue', h('span', 'clue-ico', '🔍'), h('span', '', c.text));
+    text.append(el);
+    burstAt(el, { colors: ['#f2d48a', '#fff3c4'], count: 14, speed: 2.5 });
+    sfxFlip();
+  }
+  if (m.clues?.length) text.append(h('p', 'hint', 'Gli indizi possono essere veri… o piazzati dai Traditori.'));
+  refit();
   if (game.event === 'nebbia') text.append(h('p', 'hint', 'La nebbia ha coperto ogni sussurro.'));
   if (whispers.ids.length === 1) {
     text.append(h('p', 'hint', WHISPER_LINE), h('p', 'big', byId(game, whispers.ids[0]).name));
@@ -1833,6 +1993,7 @@ async function morningPhase(m: MorningResult, suspicions: Record<number, number>
   act(next);
   await clicked(next);
   if (m.murdered !== null) await lastWords(byId(game, m.murdered), 'ucciso');
+  if (m.poisonDeath) await lastWords(byId(game, m.poisonDeath), 'ucciso');
   game.round++;
 }
 

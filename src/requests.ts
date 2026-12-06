@@ -129,8 +129,9 @@ export async function renderRequest(name: string, req: Req): Promise<unknown> {
     }
     case 'choice':
       return new Promise<string>((resolve) => {
+        const many = req.options.length > 2;
         const btns = req.options.map((o) => {
-          const b = button(o.label, `btn ${o.cls ?? ''}`);
+          const b = button(o.label, many ? `opt ${o.cls === 'ghost' ? 'opt-ghost' : ''}` : `btn ${o.cls ?? ''}`);
           b.addEventListener('click', () => resolve(o.value), { once: true });
           return b;
         });

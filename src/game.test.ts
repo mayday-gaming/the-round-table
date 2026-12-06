@@ -2,13 +2,14 @@ import { describe, it, expect } from 'vitest';
 import {
   squadSize, nextLeader, createGame, alive, aliveTraitors, checkWinner, isFinal, resolveMission, tallyVotes, banish,
   nightMode, traitorsTarget, resolveMurder, resolveRecruit, finalOutcome, nextMission, MissionPlay,
-  drawEvent, mirrorReveal, giveWitness, shuffle, byId, resolveMissionCustom, ropeBreak, makeBoats, witnessPairs,
+  drawEvent, mirrorReveal, giveWitness, shuffle, byId, poisonTick, poisonPlayer, applyShadow, castleClue, resolveMissionCustom, ropeBreak, makeBoats, witnessPairs,
 } from './game';
 import {
   botMissionPlay, botBallot, botMurderPick, botAcceptsRecruit, botEndVote, botSuspicionPick,
   learnFromVote, learnFromWhispers, botIntuition, botSquad, learnFromMission, botLantern,
   botQuality, learnFromMirror, learnFromLastWords, botLastWordsTarget, diaryTarget, botRiddle, botWitness,
-  botWitnessClaim, learnFromClaim, learnFromContradiction,
+  botWitnessClaim, learnFromClaim, learnFromContradiction, botShadow, botWantsPoison, learnFromClue, learnFromPoison,
+  likelyScapegoat,
 } from './bots';
 import { MISSIONS, EVENTS } from './data';
 import { assignPersonas, recordClaim, checkVotesAgainstTrust, contradictionsOf } from './persona';
@@ -111,11 +112,29 @@ function simulate(n: number, seed: number) {
     const target = traitorsTarget(picks, rng);
     if (mode === 'reclutamento' && target !== null) resolveRecruit(g, target, botAcceptsRecruit(rng));
     else if (mode === 'omicidio') {
-      const mm = resolveMurder(g, target);
-      if (mm.murdered !== null) {
-        const d = diaryTarget(g, byId(g, mm.murdered), rng);
-        if (d !== null) learnFromLastWords(g, byId(g, mm.murdered), d);
+      const pd = poisonTick(g);
+      if (pd !== null) {
+        const d = diaryTarget(g, byId(g, pd), rng);
+        if (d !== null) learnFromLastWords(g, byId(g, pd), d);
       }
+      if (target !== null && botWantsPoison(rng)) {
+        const pz = poisonPlayer(g, target);
+        if (pz !== null) learnFromPoison(g, pz);
+      } else {
+        const mm = resolveMurder(g, target);
+        if (mm.murdered !== null) {
+          const d = diaryTarget(g, byId(g, mm.murdered), rng);
+          if (d !== null) learnFromLastWords(g, byId(g, mm.murdered), d);
+        }
+      }
+    }
+    if (aliveTraitors(g).length) {
+      const sh = applyShadow(g, botShadow(g, rng), aliveTraitors(g)[0].id, rng);
+      if (sh.clue) learnFromClue(g, sh.clue.target);
+      const real = castleClue(g, rng);
+      if (real) learnFromClue(g, real.target);
+      const sig = likelyScapegoat(g, rng);
+      g.signal = sig === null ? null : { round: g.round + 1, target: sig };
     }
     learnFromWhispers(g, []);
     g.round++;
@@ -205,6 +224,24 @@ describe('Il Tavolo Rotondo', () => {
     recordClaim(g, { kind: 'trust', round: 1, by: 5, target: 4 });
     expect(checkVotesAgainstTrust(g, [{ voter: 5, target: 4 }])).toHaveLength(1);
     expect(contradictionsOf(g, 1)).toHaveLength(1);
+  });
+
+  it('veleno, incastro e furto', () => {
+    const g = createGame(Array.from({ length: 7 }, (_, i) => ({ name: `P${i}`, isBot: true })), 2, seeded(31));
+    const f = g.players.filter((p) => p.role === 'fedele');
+    const t = g.players.find((p) => p.role === 'traditore')!;
+    f[0].item = 'scudo';
+    expect(poisonPlayer(g, f[0].id)).toBe(f[0].id);
+    expect(poisonTick(g)).toBeNull();
+    g.round++;
+    expect(poisonTick(g)).toBe(f[0].id); // lo Scudo non ferma il veleno
+    expect(f[0].alive).toBe(false);
+    f[1].item = 'pugnale';
+    expect(applyShadow(g, { kind: 'steal', target: f[1].id }, t.id, seeded(2)).theft?.item).toBe('pugnale');
+    expect(t.item).toBe('pugnale');
+    const fr = applyShadow(g, { kind: 'frame', target: f[2].id }, t.id, seeded(3));
+    expect(fr.clue?.planted).toBe(true);
+    expect(fr.clue?.text).toContain(f[2].name);
   });
 
   it('il reclutamento converte chi accetta', () => {

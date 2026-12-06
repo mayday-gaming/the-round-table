@@ -522,3 +522,8 @@ details.panel ol { padding-left: 20px; font-size: 0.88rem; color: var(--muted); 
 @media (prefers-reduced-motion: reduce) {
   .screen .body > *, .screen .actions > *, .card, .card.flipped, .bubble, .chip, .btn, .guest, .contra-item { animation: none !important; }
 }
+
+/* ---------- indizi della notte ---------- */
+.clue { display: flex; gap: 8px; align-items: flex-start; width: 100%; padding: 10px 12px; border-radius: 12px; border: 1px dashed var(--gold); background: rgba(60, 44, 20, 0.7); animation: rise-in 0.5s both; text-align: left; }
+.clue-ico { font-size: 1.1rem; }
+.opt.opt-ghost { background: transparent; color: var(--muted); text-align: center; }

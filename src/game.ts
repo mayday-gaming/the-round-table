@@ -72,6 +72,10 @@ export interface Game {
   witness?: { round: number; by: number; target: number; seen: MissionPlay }[];
   /** tutto ciò che è stato dichiarato al tavolo */
   claims?: Claim[];
+  /** veleno: chi morirà e quando */
+  poison?: { target: number; dieRound: number } | null;
+  /** segnale delle ombre per il voto */
+  signal?: { round: number; target: number } | null;
 }
 
 export interface RoundRecord {
@@ -96,6 +100,10 @@ export interface RoundRecord {
   polls?: { target: number; yes: number[]; no: number[] }[];
   defenses?: { by: number; target: number }[];
   contradictions?: Contradiction[];
+  clues?: Clue[];
+  theft?: { victim: number; stolen: boolean };
+  poisoned?: number;
+  poisonDeath?: number;
 }
 
 export function record(g: Game): RoundRecord {
@@ -447,6 +455,21 @@ export interface MorningResult {
   shielded: boolean;
   recruited: number | null;
   refused: boolean;
+  /** avvelenato stanotte: morirà la mattina dopo */
+  poisoned?: number | null;
+  /** morto per il veleno di ieri */
+  poisonDeath?: number | null;
+  /** indizi trovati al mattino (veri o piazzati dai Traditori: non si sa) */
+  clues?: Clue[];
+  /** furto notturno */
+  theft?: { victim: number; item: Item | null } | null;
+}
+
+export interface Clue {
+  target: number;
+  text: string;
+  /** segreto fino alla fine: piazzato dai Traditori o vero */
+  planted: boolean;
 }
 
 export function resolveMurder(g: Game, target: number | null): MorningResult {
@@ -467,6 +490,87 @@ export function resolveMurder(g: Game, target: number | null): MorningResult {
   record(g).murdered = p.id;
   g.log.push(`${p.name} è stato assassinato nella notte`);
   return res;
+}
+
+// ---------- Azioni d'ombra ----------
+
+export type Shadow = { kind: 'frame'; target: number } | { kind: 'steal'; target: number } | { kind: 'none' };
+
+export const CLUE_TEXTS = [
+  'Un mantello nero trovato sotto il letto di {t}.',
+  'La governante giura di aver visto {t} nei corridoi alle tre di notte.',
+  'Impronte di fango fino alla porta di {t}.',
+  'Cera di candela rossa sulle maniche di {t}.',
+  'Un biglietto bruciato nel camino di {t}: si legge solo «stanotte».',
+  'Il cane del castello ha ringhiato tutta la notte davanti alla stanza di {t}.',
+];
+
+/** Veleno: la vittima muore la mattina dopo, e lo Scudo non basta. */
+export function poisonPlayer(g: Game, target: number): number | null {
+  const p = byId(g, target);
+  if (!p.alive || p.role === 'traditore') return null;
+  g.poison = { target, dieRound: g.round + 1 };
+  record(g).poisoned = target;
+  g.log.push(`${p.name} è stato avvelenato`);
+  return target;
+}
+
+/** Al mattino: chi era stato avvelenato ieri muore. */
+export function poisonTick(g: Game): number | null {
+  const ps = g.poison;
+  if (!ps || ps.dieRound > g.round) return null;
+  g.poison = null;
+  const p = byId(g, ps.target);
+  if (!p.alive || p.role === 'traditore') return null; // reclutato nel frattempo: il veleno non uccide un compagno
+  p.alive = false;
+  p.fate = 'assassinato';
+  record(g).poisonDeath = p.id;
+  g.log.push(`${p.name} è morto per il veleno`);
+  return p.id;
+}
+
+/**
+ * L'azione d'ombra della notte. Incastrare lascia un indizio falso che al
+ * mattino sembra identico a quelli veri; rubare porta via un oggetto (il
+ * Pugnale passa al ladro, il resto si distrugge).
+ */
+export function applyShadow(g: Game, s: Shadow, thief: number | null, rng: Rng): { clue?: Clue; theft?: { victim: number; item: Item | null } } {
+  if (s.kind === 'frame') {
+    const t = byId(g, s.target);
+    if (!t.alive) return {};
+    const clue: Clue = { target: t.id, text: pick(CLUE_TEXTS, rng).replace('{t}', t.name), planted: true };
+    const r = record(g);
+    r.clues = [...(r.clues ?? []), clue];
+    return { clue };
+  }
+  if (s.kind === 'steal') {
+    const v = byId(g, s.target);
+    const item = v.item;
+    v.item = null;
+    if (item === 'pugnale' && thief !== null && byId(g, thief).item === null) byId(g, thief).item = 'pugnale';
+    record(g).theft = { victim: v.id, stolen: !!item };
+    if (item) g.log.push(`A ${v.name} è stato rubato ${item === 'scudo' ? 'lo Scudo' : item === 'pugnale' ? 'il Pugnale' : 'la Lanterna'}`);
+    return { theft: { victim: v.id, item } };
+  }
+  return {};
+}
+
+/**
+ * Indizio vero del castello: a volte qualcuno ha visto qualcosa. Punta a un
+ * Traditore più spesso che a un Fedele, ma non sempre: va pesato.
+ */
+export function castleClue(g: Game, rng: Rng): Clue | null {
+  if (rng() > 0.45) return null;
+  const traitors = aliveTraitors(g);
+  const pool = traitors.length && rng() < 0.6 ? traitors : aliveFaithful(g);
+  if (!pool.length) return null;
+  const t = pick(pool, rng);
+  const r = record(g);
+  const used = new Set((r.clues ?? []).map((c) => c.text.split(' ').slice(0, 3).join(' ')));
+  const texts = CLUE_TEXTS.filter((x) => !used.has(x.replace('{t}', t.name).split(' ').slice(0, 3).join(' ')));
+  const clue: Clue = { target: t.id, text: pick(texts.length ? texts : CLUE_TEXTS, rng).replace('{t}', t.name), planted: false };
+  r.clues = [...(r.clues ?? []), clue];
+  return clue;
 }
 
 /** Reclutamento: chi accetta diventa traditore; chi rifiuta paga il prezzo (omicidio). */
