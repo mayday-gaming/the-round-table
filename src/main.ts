@@ -14,6 +14,7 @@ import {
   botLastWordsTarget, diaryTarget, botOpinion, reactToAccusation, botDefense, botPollVote, replyToBot,
   HumanReply, reputation, stars, credibilityWeight, botRiddle, botWitness, botWitnessClaim, learnFromClaim,
   learnFromContradiction, botWantsPoison, botShadow, likelyScapegoat, learnFromClue, learnFromPoison,
+  whisperPair, whisperStory, tell, quarrelPair,
 } from './bots';
 import {
   MISSIONS, MURDER_LINES, SHIELD_LINES, WHISPER_LINE, BOT_NAMES, BOT_TALK, EVENTS, LAST_WORDS_BOT,
@@ -28,7 +29,10 @@ import {
 import { renderRequest, Req, PickRes, Line, CardSpec } from './requests';
 import { Room, ClientState, NetKind, newRoomCode, netKindFromUrl } from './net';
 import { runClient } from './client';
-import { assignPersonas, tagName, voice, recordClaim, checkVotesAgainstTrust, PERSONAS, Contradiction } from './persona';
+import {
+  assignPersonas, tagName, voice, recordClaim, checkVotesAgainstTrust, PERSONAS, Contradiction, checkPromises,
+  whisperMismatch, voteAlliances,
+} from './persona';
 import { installCardFx, shake, flash, coinRain, burstAt } from './fx';
 import qrcode from 'qrcode-generator';
 
@@ -497,16 +501,19 @@ function openNotebook() {
     return h('section', 'nb-round', h('h3', '', `Giorno ${r.round}`), ...items);
   });
   // riepilogo per persona: prove pubbliche
-  const people = alive(game).map((p) => {
-    const ev = evidence(game, p.id);
-    return h('p', '', h('b', '', p.name), ev.length ? `: ${ev.join('; ')}` : ': nessuna prova');
-  });
+  const withEv = alive(game).map((p) => ({ p, ev: evidence(game, p.id) })).sort((a, b) => b.ev.length - a.ev.length);
+  const clean = withEv.filter((x) => !x.ev.length).map((x) => x.p.name);
+  const people: HTMLElement[] = [
+    ...withEv.filter((x) => x.ev.length).map(({ p, ev }) => h('p', '', h('b', '', p.name), `: ${ev.join('; ')}`)),
+    ...(clean.length ? [h('p', 'hint', `Nessuna prova: ${clean.join(', ')}`)] : []),
+  ];
   const close = button('Chiudi', 'btn small');
   const overlay = h('div', 'overlay',
     h('div', 'notebook',
       h('h2', '', 'Il taccuino'),
       h('p', 'hint', 'Tutto quello che il tavolo ha visto. Niente segreti qui.'),
       credibilitySection(),
+      alliancesSection(),
       h('section', 'nb-round', h('h3', '', 'Prove contro chi è ancora in gioco'), ...people),
       ...(rounds.length ? rounds : [h('p', 'hint', 'Ancora niente da annotare.')]),
       close,
@@ -515,6 +522,26 @@ function openNotebook() {
   close.addEventListener('click', () => overlay.remove());
   overlay.addEventListener('click', (e) => e.target === overlay && overlay.remove());
   document.body.append(overlay);
+}
+
+/** Movimenti: chi vota sempre come chi. */
+function alliancesSection(): HTMLElement | null {
+  const list = voteAlliances(game, alive(game).map((p) => p.id)).filter((x) => x.both >= 2 && x.same >= 2).slice(0, 6);
+  const revealed = game.history.filter((r) => r.banished?.role === 'traditore').map((r) => r.banished!.id);
+  const withTraitors = voteAlliances(game, [...alive(game).map((p) => p.id), ...revealed])
+    .filter((x) => (revealed.includes(x.a) !== revealed.includes(x.b)) && x.same >= 2)
+    .slice(0, 4);
+  if (!list.length && !withTraitors.length) return null;
+  return h('section', 'nb-round',
+    h('h3', '', 'Movimenti: chi vota con chi'),
+    ...list.map((x) => {
+      const fill = h('i', '');
+      fill.style.width = `${Math.round((x.same / x.both) * 100)}%`;
+      return h('div', 'ally-row', h('span', '', `${nm(x.a)} ⟷ ${nm(x.b)}`), h('span', 'ally-bar', fill), h('span', 'ally-n', `${x.same}/${x.both}`));
+    }),
+    ...withTraitors.map((x) => h('p', 'red', `${nm(revealed.includes(x.a) ? x.b : x.a)} votava come ${nm(revealed.includes(x.a) ? x.a : x.b)} (Traditore): ${x.same} volte`)),
+    h('p', 'hint', 'I Traditori seguono un segnale segreto: chi vota sempre insieme potrebbe essere d\'accordo.'),
+  );
 }
 
 function credibilitySection(): HTMLElement {
@@ -1047,9 +1074,12 @@ function say(chat: HTMLElement, el: HTMLElement) {
 
 function bubble(who: Player | null, text: string, cls = '') {
   const human = who && !who.isBot;
-  return h('div', `bubble ${human ? 'human' : ''} ${cls}`,
-    who ? h('b', '', `${tagName(who)} `) : null,
+  const el = h('div', `bubble ${human ? 'human' : ''} ${who ? 'has-av' : ''} ${cls}`,
+    who ? h('b', '', `${who.name} `) : null,
     text);
+  // avatar: emoji del carattere per i bot, iniziale per gli amici
+  if (who) el.dataset.av = who.persona ? PERSONAS[who.persona].emoji : who.name.slice(0, 1).toUpperCase();
+  return el;
 }
 
 /** Un bot parla col suo carattere. */
@@ -1059,7 +1089,8 @@ function botSay(bot: Player, text: string, cls = '') {
 
 /** Prima di parlare, il bot "scrive…": tre puntini, poi la frase. */
 async function typing(chat: HTMLElement, bot: Player, ms = 700 + rng() * 700) {
-  const dots = h('div', 'bubble typing', h('b', '', `${tagName(bot)} `), h('span', 'dots', h('i', ''), h('i', ''), h('i', '')));
+  const dots = h('div', 'bubble typing has-av', h('b', '', `${bot.name} `), h('span', 'dots', h('i', ''), h('i', ''), h('i', '')));
+  dots.dataset.av = bot.persona ? PERSONAS[bot.persona].emoji : '…';
   say(chat, dots);
   await sleep(ms);
   dots.remove();
@@ -1361,6 +1392,179 @@ async function doPoll(t: TableState) {
   say(t.chat, res);
 }
 
+// ---------- Situazioni al tavolo ----------
+
+/** Una scheda in chat con le possibili reazioni. Ritorna il valore scelto (o null se si lascia correre). */
+function situationCard(chat: HTMLElement, icon: string, text: string, options: { value: string; label: string; cls?: string }[]): Promise<string | null> {
+  return new Promise((resolve) => {
+    const row = h('div', 'sit-actions');
+    const card = h('div', 'situation', h('div', 'sit-head', h('span', 'sit-ico', icon), h('span', '', text)), row);
+    let done = false;
+    for (const o of options) {
+      const b = button(o.label, `reply-btn ${o.cls ?? ''}`);
+      b.addEventListener('click', () => {
+        if (done) return;
+        done = true;
+        row.remove();
+        card.classList.add('resolved');
+        resolve(o.value);
+      });
+      row.append(b);
+    }
+    // se nessuno reagisce, la situazione passa
+    setTimeout(() => {
+      if (done) return;
+      done = true;
+      row.remove();
+      card.classList.add('faded');
+      resolve(null);
+    }, 25000);
+    say(chat, card);
+    sfxFlip();
+  });
+}
+
+async function situationWhisper(t: TableState) {
+  const pair = whisperPair(game, rng);
+  if (!pair) return;
+  const [a, b] = pair;
+  // di cosa parlavano davvero: il sospetto di a (o, tra traditori, la prossima vittima)
+  const truth = botSuspicionPick(game, a, rng);
+  const v = await situationCard(t.chat, '👀', `${tagName(a)} si avvicina a ${tagName(b)} e gli sussurra qualcosa all'orecchio.`, [
+    { value: 'ask', label: 'Chiedete cosa si sono detti' },
+    { value: 'skip', label: 'Lasciate perdere', cls: 'muted' },
+  ]);
+  if (v !== 'ask') return;
+  const aSaid = whisperStory(game, a, b, truth, rng);
+  const bSaid = whisperStory(game, b, a, truth, rng);
+  say(t.chat, bubble(null, `→ ${a.name} e ${b.name}: di cosa parlavate?`, 'ask'));
+  await typing(t.chat, a);
+  say(t.chat, botSay(a, `Gli ho detto che non mi fido di ${nm(aSaid)}.`));
+  await typing(t.chat, b);
+  say(t.chat, botSay(b, aSaid === bSaid ? `Esatto, parlavamo di ${nm(bSaid)}.` : `Mi ha detto che sospetta di ${nm(bSaid)}.`));
+  for (const c of whisperMismatch(game, a.id, b.id, aSaid, bSaid).slice(0, 1)) {
+    await sleep(500);
+    flagContradiction(t.chat, c);
+    learnFromContradiction(game, { ...c, by: b.id });
+  }
+}
+
+async function situationPact(t: TableState) {
+  const hs = alive(game).filter((p) => !p.isBot);
+  const bs = alive(game).filter((p) => p.isBot);
+  if (!hs.length || !bs.length) return;
+  const bot = pick(bs, rng);
+  const human = pick(hs, rng);
+  const v = await situationCard(t.chat, '🤝', `${tagName(bot)} propone a ${human.name}: «Io non voto te, tu non voti me. Affare fatto?»`, [
+    { value: 'yes', label: `${human.name}: accetto` },
+    { value: 'no', label: `${human.name}: rifiuto`, cls: 'muted' },
+  ]);
+  if (v === 'yes') {
+    recordClaim(game, { kind: 'pact', round: game.round, by: bot.id, target: human.id });
+    recordClaim(game, { kind: 'pact', round: game.round, by: human.id, target: bot.id });
+    say(t.chat, bubble(human, 'Affare fatto.'));
+    say(t.chat, bubble(null, `Patto tra ${bot.name} e ${human.name}: se uno dei due vota l'altro, il taccuino lo saprà.`, 'sys'));
+  } else if (v === 'no') {
+    say(t.chat, bubble(human, 'Niente patti.'));
+    await typing(t.chat, bot);
+    say(t.chat, botSay(bot, pick(['Come vuoi. Me lo ricorderò.', 'Peccato. Era un\'offerta onesta.', 'Allora guardati le spalle.'], rng)));
+    reactToAccusation(game, human, bot, false);
+  }
+}
+
+async function situationQuestion(t: TableState) {
+  const hs = alive(game).filter((p) => !p.isBot);
+  const bs = alive(game).filter((p) => p.isBot);
+  if (!hs.length || !bs.length) return;
+  const bot = pick(bs, rng);
+  const human = pick(hs, rng);
+  const v = await situationCard(t.chat, '❓', `${tagName(bot)} guarda ${human.name}: «E tu? Chi voti stasera?»`, [
+    { value: 'answer', label: `${human.name}: rispondo` },
+    { value: 'dodge', label: 'Non lo dico', cls: 'muted' },
+  ]);
+  if (v === 'answer') {
+    const sh = openSheet(`${human.name} risponde`);
+    const target = await sheetPick(sh, 'Stasera voto…', alive(game).filter((p) => p.id !== human.id));
+    sh.close();
+    if (!target) return;
+    recordClaim(game, { kind: 'promise', round: game.round, by: human.id, target: target.id });
+    say(t.chat, bubble(human, `Stasera voto ${target.name}.`));
+    reactToAccusation(game, human, target, false);
+    if (target.isBot) {
+      await typing(t.chat, target);
+      say(t.chat, botSay(target, botDefense(game, target, human, rng)));
+    }
+  } else if (v === 'dodge') {
+    say(t.chat, bubble(human, 'Non lo dico.'));
+    for (const b of bs) if (b.role === 'fedele') reactToAccusation(game, b, human, false);
+    await typing(t.chat, bot);
+    say(t.chat, botSay(bot, pick(['Chi non risponde ha qualcosa da nascondere.', 'Interessante. Molto interessante.'], rng)));
+  }
+}
+
+async function situationTell(t: TableState) {
+  const tl = tell(game, rng);
+  if (!tl) return;
+  const v = await situationCard(t.chat, '🙈', tl.text, [
+    { value: 'call', label: 'Fateglielo notare' },
+    { value: 'skip', label: 'Lasciate stare', cls: 'muted' },
+  ]);
+  if (v !== 'call') return;
+  say(t.chat, bubble(null, `→ ${tl.who.name}: cos'era quello sguardo?`, 'ask'));
+  await typing(t.chat, tl.who);
+  const nervous = tl.who.role === 'traditore' && rng() < 0.5;
+  say(t.chat, botSay(tl.who, nervous
+    ? pick(['Niente! Cioè… niente. Perché?', 'Stavo solo… pensando. Basta guardarmi così.'], rng)
+    : pick(['Ero distratto, tutto qui.', 'Leggete troppo nei gesti della gente.'], rng)));
+  if (nervous) {
+    say(t.chat, bubble(null, `${tl.who.name} sembra nervoso.`, 'sys'));
+    for (const b of alive(game).filter((p) => p.isBot && p.role === 'fedele' && p.id !== tl.who.id)) reactToAccusation(game, b, tl.who, false);
+  }
+}
+
+async function situationQuarrel(t: TableState) {
+  const pair = quarrelPair(game, rng);
+  if (!pair) return;
+  const [a, b] = pair;
+  await typing(t.chat, a);
+  say(t.chat, botSay(a, `${b.name}, smettila di cambiare discorso!`));
+  await typing(t.chat, b);
+  say(t.chat, botSay(b, `Io? Sei tu che accusi tutti per non essere accusato, ${a.name}.`));
+  const v = await situationCard(t.chat, '⚔', `${tagName(a)} e ${tagName(b)} stanno litigando. Da che parte state?`, [
+    { value: 'a', label: `Con ${a.name}` },
+    { value: 'b', label: `Con ${b.name}` },
+    { value: 'out', label: 'Resto fuori', cls: 'muted' },
+  ]);
+  if (v !== 'a' && v !== 'b') return;
+  const sh = openSheet('Chi prende posizione?');
+  const by = await whoSpeaks(sh, 'si schiera');
+  sh.close();
+  if (!by) return;
+  const side = v === 'a' ? a : b;
+  const against = v === 'a' ? b : a;
+  const r = record(game);
+  r.defenses = [...(r.defenses ?? []), { by: by.id, target: side.id }];
+  r.accusations = [...(r.accusations ?? []), { by: by.id, target: against.id, reason: '' }];
+  flagContradiction(t.chat, recordClaim(game, { kind: 'defend', round: game.round, by: by.id, target: side.id }));
+  flagContradiction(t.chat, recordClaim(game, { kind: 'accuse', round: game.round, by: by.id, target: against.id }));
+  say(t.chat, bubble(by, `Sto con ${side.name}.`));
+  reactToAccusation(game, by, against, false);
+  await typing(t.chat, side);
+  say(t.chat, botSay(side, pick([`Grazie, ${by.name}. Non lo dimentico.`, 'Finalmente qualcuno che ragiona.'], rng)));
+}
+
+/** Le situazioni arrivano durante la discussione, ognuna a suo tempo. */
+async function runSituations(t: TableState, stopped: () => boolean, busy: () => boolean) {
+  const kinds = shuffle([situationWhisper, situationPact, situationQuestion, situationTell, situationQuarrel], rng);
+  const max = alive(game).filter((p) => p.isBot).length >= 2 ? 4 : 2;
+  for (const fn of kinds.slice(0, max)) {
+    await sleep(9000 + rng() * 9000);
+    while (busy() && !stopped()) await sleep(500);
+    if (stopped()) return;
+    await fn(t);
+  }
+}
+
 async function discussion() {
   const timer = h('div', 'timer');
   const plus = button('+1′', 'chip pick');
@@ -1441,6 +1645,8 @@ async function discussion() {
       chatLine(t, line);
     }
   })();
+  // situazioni: sussurri, patti, domande, gesti, liti
+  void runSituations(t, () => stop, () => busy);
   await clicked(go);
   stop = true;
   document.querySelectorAll('.sheet-overlay').forEach((o) => o.remove());
@@ -1566,7 +1772,7 @@ async function roundTable(): Promise<Player> {
   let leaders = await revealVotes(ballots);
   let allBallots = ballots;
   // chi aveva detto «mi fido» e poi ha votato proprio quella persona
-  const broken = checkVotesAgainstTrust(game, ballots);
+  const broken = [...checkVotesAgainstTrust(game, ballots), ...checkPromises(game, ballots)];
   if (broken.length) {
     for (const c of broken) learnFromContradiction(game, c);
     const ok = button('Continua');

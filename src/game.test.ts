@@ -12,7 +12,7 @@ import {
   likelyScapegoat,
 } from './bots';
 import { MISSIONS, EVENTS } from './data';
-import { assignPersonas, recordClaim, checkVotesAgainstTrust, contradictionsOf } from './persona';
+import { assignPersonas, recordClaim, checkVotesAgainstTrust, contradictionsOf, checkPromises, voteAlliances } from './persona';
 
 function seeded(seed: number) {
   return () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
@@ -242,6 +242,18 @@ describe('Il Tavolo Rotondo', () => {
     const fr = applyShadow(g, { kind: 'frame', target: f[2].id }, t.id, seeded(3));
     expect(fr.clue?.planted).toBe(true);
     expect(fr.clue?.text).toContain(f[2].name);
+  });
+
+  it('promesse, patti e alleanze di voto', () => {
+    const g = createGame(Array.from({ length: 6 }, (_, i) => ({ name: `P${i}`, isBot: true })), 1, seeded(41));
+    recordClaim(g, { kind: 'promise', round: 1, by: 0, target: 3 });
+    recordClaim(g, { kind: 'pact', round: 1, by: 1, target: 2 });
+    const c = checkPromises(g, [{ voter: 0, target: 4 }, { voter: 1, target: 2 }]);
+    expect(c.map((x) => x.by).sort()).toEqual([0, 1]);
+    tallyVotes(g, [{ voter: 0, target: 5, useDagger: false }, { voter: 1, target: 5, useDagger: false }], seeded(1));
+    g.round = 2;
+    tallyVotes(g, [{ voter: 0, target: 4, useDagger: false }, { voter: 1, target: 4, useDagger: false }], seeded(1));
+    expect(voteAlliances(g, [0, 1])[0]).toMatchObject({ same: 2, both: 2 });
   });
 
   it('il reclutamento converte chi accetta', () => {

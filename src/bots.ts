@@ -1,6 +1,6 @@
 // Cervello dei bot: usano solo informazioni pubbliche (più il proprio ruolo e,
 // se traditori, i compagni). Niente imbrogli.
-import { personaOf, recordClaim, lastWitnessClaim, contradictionsOf, Contradiction } from './persona';
+import { personaOf, recordClaim, lastWitnessClaim, contradictionsOf, Contradiction, pactWith } from './persona';
 import {
   Game, Player, Rng, MissionPlay, Ballot, Role, MissionFlag, Shadow, alive, aliveFaithful, byId, pick, shuffle,
 } from './game';
@@ -112,6 +112,18 @@ export type Question = 'sospetto' | 'missione' | 'fiducia';
 export function evidence(g: Game, target: number): string[] {
   const out: string[] = [];
   for (const c of contradictionsOf(g, target)) out.push(`si è contraddetto (${c.text.replace(/^\S+ /, '')})`);
+  // movimenti: votava sempre come un traditore smascherato
+  for (const r of g.history) {
+    if (!r.banished || r.banished.role !== 'traditore') continue;
+    const t = r.banished.id;
+    let same = 0;
+    for (const h of g.history) {
+      const vt = h.votes?.find((v) => v.voter === t);
+      const vx = h.votes?.find((v) => v.voter === target);
+      if (vt && vx && vt.target === vx.target && vx.target !== t) same++;
+    }
+    if (same >= 2 && target !== t) out.push(`votava come ${byId(g, t).name}, che era un Traditore (${same} volte)`);
+  }
   for (const r of g.history) {
     for (const c of r.clues ?? []) if (c.target === target) out.push(`un indizio della notte punta su di lui («${c.text}»)`);
     if (r.mirror && r.mirror.id === target && r.mirror.play === 'sabotaggio') out.push('lo Specchio l\'ha mostrato mentre sabotava');
@@ -224,6 +236,12 @@ export function botBallot(g: Game, bot: Player, candidates: number[], rng: Rng, 
 }
 
 function botBallotInner(g: Game, bot: Player, candidates: number[], rng: Rng): Ballot {
+  // i patti si rispettano… quasi sempre (un traditore li rompe più volentieri)
+  const pacts = pactWith(g, bot.id);
+  if (pacts.length && !(bot.role === 'traditore' && rng() < 0.35)) {
+    const kept = candidates.filter((c) => !pacts.includes(c));
+    if (kept.length) candidates = kept;
+  }
   // i Traditori seguono il segnale delle ombre
   if (bot.role === 'traditore' && g.signal && g.signal.round === g.round && candidates.includes(g.signal.target)
     && g.signal.target !== bot.id && byId(g, g.signal.target).alive && rng() < 0.85) {
@@ -632,4 +650,62 @@ export function learnFromClue(g: Game, target: number) {
 
 export function learnFromPoison(g: Game, target: number) {
   for (const bot of bots(g)) if (bot.role === 'fedele') bump(g, bot.id, target, -4);
+}
+
+// ---------- Situazioni al tavolo ----------
+
+/** Due bot che si sussurrano: i Traditori lo fanno più spesso tra loro. */
+export function whisperPair(g: Game, rng: Rng): [Player, Player] | null {
+  const bs = alive(g).filter((p) => p.isBot);
+  if (bs.length < 2) return null;
+  const tb = bs.filter((p) => p.role === 'traditore');
+  if (tb.length >= 2 && rng() < 0.55) {
+    const [a, b] = shuffle(tb, rng);
+    return [a, b];
+  }
+  const [a, b] = shuffle(bs, rng);
+  return [a, b];
+}
+
+/** Di chi si parlava nel sussurro, secondo chi lo racconta. */
+export function whisperStory(g: Game, teller: Player, other: Player, truth: number, rng: Rng): number {
+  // i fedeli raccontano il vero; due traditori devono inventarsi la stessa storia… e spesso sbagliano
+  if (teller.role === 'fedele' && other.role === 'fedele') return truth;
+  if (rng() < 0.5) return truth;
+  const pool = alive(g).filter((p) => p.id !== teller.id && p.id !== other.id && p.id !== truth);
+  return pool.length ? pick(pool, rng).id : truth;
+}
+
+/** Un gesto che tradisce: più frequente nei traditori. */
+export function tell(g: Game, rng: Rng): { who: Player; text: string } | null {
+  const bs = alive(g).filter((p) => p.isBot);
+  if (!bs.length) return null;
+  const tb = bs.filter((p) => p.role === 'traditore');
+  const who = tb.length && rng() < 0.65 ? pick(tb, rng) : pick(bs, rng);
+  const mates = alive(g).filter((p) => p.role === 'traditore' && p.id !== who.id);
+  const other = who.role === 'traditore' && mates.length && rng() < 0.6 ? pick(mates, rng) : pick(alive(g).filter((p) => p.id !== who.id), rng);
+  const t = pick([
+    `${who.name} cerca con lo sguardo ${other.name} ogni volta che si parla di Traditori.`,
+    `${who.name} si tormenta l'anello mentre ${other.name} parla.`,
+    `${who.name} ride un po' troppo forte a una battuta di ${other.name}.`,
+    `${who.name} si irrigidisce quando qualcuno nomina ${other.name}.`,
+  ], rng);
+  return { who, text: t };
+}
+
+/** Lite tra due bot: spesso un fedele contro un traditore. */
+export function quarrelPair(g: Game, rng: Rng): [Player, Player] | null {
+  const bs = alive(g).filter((p) => p.isBot);
+  if (bs.length < 2) return null;
+  const tb = bs.filter((p) => p.role === 'traditore');
+  const fb = bs.filter((p) => p.role === 'fedele');
+  if (tb.length && fb.length && rng() < 0.6) return shuffle([pick(tb, rng), pick(fb, rng)], rng) as [Player, Player];
+  const [a, b] = shuffle(bs, rng);
+  return [a, b];
+}
+
+/** Il bot accetta di non votare chi gli propone un patto? I traditori accettano volentieri (per poi tradire). */
+export function botAcceptsPact(g: Game, bot: Player, other: Player, rng: Rng): boolean {
+  if (bot.role === 'traditore') return rng() < 0.8;
+  return (sus(g, bot.id)[other.id] ?? 0) < 1 && rng() < 0.7;
 }

@@ -86,7 +86,11 @@ export type Claim =
   | { kind: 'vote'; round: number; by: number; target: number; about: number }
   | { kind: 'trust'; round: number; by: number; target: number }
   | { kind: 'accuse'; round: number; by: number; target: number }
-  | { kind: 'defend'; round: number; by: number; target: number };
+  | { kind: 'defend'; round: number; by: number; target: number }
+  /** «stasera voto X» */
+  | { kind: 'promise'; round: number; by: number; target: number }
+  /** «io non voto te, tu non voti me» */
+  | { kind: 'pact'; round: number; by: number; target: number };
 
 export interface Contradiction {
   by: number;
@@ -160,4 +164,61 @@ export function contradictionsOf(g: Game, id: number): Contradiction[] {
 /** L'ultima versione che un bot ha dato su una carta vista. */
 export function lastWitnessClaim(g: Game, by: number): Extract<Claim, { kind: 'witness' }> | undefined {
   return [...(g.claims ?? [])].reverse().find((x) => x.kind === 'witness' && x.by === by) as Extract<Claim, { kind: 'witness' }> | undefined;
+}
+
+/** Dopo il voto: promesse non mantenute e patti traditi. */
+export function checkPromises(g: Game, ballots: { voter: number; target: number }[]): Contradiction[] {
+  const out: Contradiction[] = [];
+  const n = (id: number) => byId(g, id).name;
+  for (const c of g.claims ?? []) {
+    if (c.round !== g.round) continue;
+    const b = ballots.find((x) => x.voter === c.by);
+    if (!b) continue;
+    let found: Contradiction | null = null;
+    if (c.kind === 'promise' && b.target !== c.target) {
+      found = { by: c.by, weight: 0.8, text: `${n(c.by)} aveva detto che avrebbe votato ${n(c.target)}, poi ha votato ${n(b.target)}` };
+    } else if (c.kind === 'pact' && b.target === c.target) {
+      found = { by: c.by, weight: 1, text: `${n(c.by)} aveva fatto un patto con ${n(c.target)}, poi l'ha votato` };
+    }
+    if (found && !out.some((x) => x.text === found!.text)) {
+      addContradiction(g, found);
+      out.push(found);
+    }
+  }
+  return out;
+}
+
+/** Il bot ha un patto con qualcuno per oggi? */
+export function pactWith(g: Game, by: number): number[] {
+  return (g.claims ?? []).filter((c) => c.kind === 'pact' && c.by === by && c.round === g.round).map((c) => c.target);
+}
+
+/** Due persone raccontano lo stesso sussurro in modo diverso. */
+export function whisperMismatch(g: Game, a: number, b: number, aSaid: number, bSaid: number): Contradiction[] {
+  if (aSaid === bSaid) return [];
+  const n = (id: number) => byId(g, id).name;
+  const text = `${n(a)} dice di aver sussurrato di ${n(aSaid)}, ${n(b)} dice che si parlava di ${n(bSaid)}`;
+  const out = [{ by: a, weight: 0.6, text }, { by: b, weight: 0.6, text: `${text} ` }];
+  for (const c of out) addContradiction(g, c);
+  return out;
+}
+
+/** Movimenti: quante volte due persone hanno votato la stessa persona. */
+export function voteAlliances(g: Game, ids: number[]): { a: number; b: number; same: number; both: number }[] {
+  const out: { a: number; b: number; same: number; both: number }[] = [];
+  for (let i = 0; i < ids.length; i++) {
+    for (let j = i + 1; j < ids.length; j++) {
+      let same = 0;
+      let both = 0;
+      for (const r of g.history) {
+        const va = r.votes?.find((v) => v.voter === ids[i]);
+        const vb = r.votes?.find((v) => v.voter === ids[j]);
+        if (!va || !vb) continue;
+        both++;
+        if (va.target === vb.target) same++;
+      }
+      if (both) out.push({ a: ids[i], b: ids[j], same, both });
+    }
+  }
+  return out.sort((x, y) => y.same / y.both - x.same / x.both || y.same - x.same);
 }
