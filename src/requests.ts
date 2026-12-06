@@ -2,6 +2,7 @@
 // Lo stesso renderer le mostra sullo schermo del tavolo (passa e gioca)
 // o sul telefono del giocatore (stanza online).
 import { makeCard, makeFlipCard, CardKind } from './cards';
+import { icon } from './icons';
 import { sfxFlip, sfxBell, sfxCoin, sfxHeart } from './audio';
 import {
   h, render, button, clicked, heading, chooseOpt, chooseCard, privateDone, refit, sleep, act, Opt,
@@ -10,6 +11,8 @@ import {
 export interface Line {
   text: string;
   cls?: string;
+  /** icona disegnata davanti al testo */
+  icon?: string;
 }
 
 export interface CardSpec {
@@ -36,11 +39,11 @@ export type Req =
   /** scegli una persona (eventualmente col pugnale) */
   | { t: 'pick'; title: string; sub?: string; label: string; options: Opt[]; lines?: Line[]; cards?: CardSpec[]; dagger?: boolean }
   /** scegli tra opzioni testuali */
-  | { t: 'choice'; title: string; sub?: string; lines?: Line[]; card?: CardSpec; options: { value: string; label: string; cls?: string }[] };
+  | { t: 'choice'; title: string; sub?: string; lines?: Line[]; card?: CardSpec; options: { value: string; label: string; cls?: string; icon?: string }[] };
 
 export type PickRes = { id: number; dagger: boolean };
 
-const lines = (ls?: Line[]) => (ls ?? []).map((l) => h('p', l.cls ?? 'story', l.text));
+const lines = (ls?: Line[]) => (ls ?? []).map((l) => h('p', l.cls ?? 'story', l.icon ? icon(l.icon) : null, l.icon ? ' ' : null, l.text));
 
 function cardEl(c: CardSpec) {
   if (c.flip) {
@@ -116,7 +119,8 @@ export async function renderRequest(name: string, req: Req): Promise<unknown> {
         t.addEventListener('click', () => {
           dagger = !dagger;
           t.classList.toggle('active', dagger);
-          t.textContent = dagger ? '🗡 Pugnale pronto: voto doppio' : 'Usa il Pugnale: voto doppio';
+          t.textContent = dagger ? 'Pugnale pronto: voto doppio' : 'Usa il Pugnale: voto doppio';
+          if (dagger) t.prepend(icon('dagger'), ' ');
         });
         extras.push(h('div', 'dagger', makeCard('pugnale'), t));
       }
@@ -132,6 +136,7 @@ export async function renderRequest(name: string, req: Req): Promise<unknown> {
         const many = req.options.length > 2;
         const btns = req.options.map((o) => {
           const b = button(o.label, many ? `opt ${o.cls === 'ghost' ? 'opt-ghost' : ''}` : `btn ${o.cls ?? ''}`);
+          if (o.icon) b.prepend(icon(o.icon), ' ');
           b.addEventListener('click', () => resolve(o.value), { once: true });
           return b;
         });
@@ -195,7 +200,7 @@ export function timingGame(name: string, title: string, traitor: boolean): Promi
 
 export function memoryGame(name: string, title: string, seq: string[], runes: string[], traitor: boolean): Promise<number> {
   return new Promise((resolve) => {
-    const show = h('div', 'runes', ...seq.map((r) => h('span', 'rune', r)));
+    const show = h('div', 'runes', ...seq.map((r) => h('span', 'rune', icon(r))));
     const info = h('p', 'story', 'Memorizza la sequenza…');
     render(heading(name, title), info, show,
       traitor ? h('p', 'hint red', 'Puoi sbagliare apposta… ma il punteggio sarà pubblico.') : h('p', 'hint', 'Il tuo punteggio sarà pubblico.'));
@@ -203,12 +208,14 @@ export function memoryGame(name: string, title: string, seq: string[], runes: st
       const typed: string[] = [];
       const slots = h('div', 'runes', ...seq.map(() => h('span', 'rune empty', '·')));
       const pad = h('div', 'rune-pad', ...runes.map((r) => {
-        const b = button(r, 'rune-btn');
+        const b = button('', 'rune-btn');
+        b.append(icon(r));
+        b.setAttribute('aria-label', r);
         b.addEventListener('click', () => {
           if (typed.length >= seq.length) return;
           typed.push(r);
           const slot = slots.children[typed.length - 1] as HTMLElement;
-          slot.textContent = r;
+          slot.replaceChildren(icon(r));
           slot.classList.remove('empty');
           sfxFlip();
           if (typed.length === seq.length) {

@@ -49,7 +49,8 @@ export const RIDDLES: [string, string, string, string][] = [
   ['Ha le ali ma non vola.', 'Il mulino', 'Il falco', 'Il pipistrello'],
 ];
 
-export const RUNES = ['⚔', '🛡', '🕯', '🗝', '👑', '🐺'];
+/** simboli della prova di memoria (icone disegnate) */
+export const RUNES = ['sword', 'shield', 'candle', 'key', 'crown', 'paw'];
 
 
 export const MURDER_LINES = [

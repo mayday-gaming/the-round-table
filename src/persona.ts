@@ -6,7 +6,8 @@ import { Game, Player, Rng, MissionPlay, byId, pick, shuffle, record } from './g
 export type PersonaId = 'sospettoso' | 'chiacchierone' | 'freddo' | 'permaloso' | 'diplomatico' | 'teatrale';
 
 export interface Persona {
-  emoji: string;
+  /** colore dell'avatar */
+  color: string;
   label: string;
   /** quanto spesso prende la parola */
   talk: number;
@@ -20,32 +21,32 @@ export interface Persona {
 
 export const PERSONAS: Record<PersonaId, Persona> = {
   sospettoso: {
-    emoji: '🦊', label: 'sospettoso', talk: 1.2, noise: 1.4, retaliate: 1.2,
+    color: '#c0682a', label: 'sospettoso', talk: 1.2, noise: 1.4, retaliate: 1.2,
     openers: ['Non mi fido di nessuno, ma…', 'Ve lo dico da giorni:', 'Guardatevi le spalle.'],
     closers: ['E tenete d\'occhio anche me, se volete.', 'Io dormo con un occhio aperto.'],
   },
   chiacchierone: {
-    emoji: '🦜', label: 'chiacchierone', talk: 2, noise: 1.2, retaliate: 1,
+    color: '#3a9a6a', label: 'chiacchierone', talk: 2, noise: 1.2, retaliate: 1,
     openers: ['Allora, ascoltate:', 'Posso dire una cosa? Anzi due.', 'Scusate, devo parlare io adesso.'],
     closers: ['…e comunque il vino ieri era annacquato.', 'Ma questo è solo il mio parere, eh.'],
   },
   freddo: {
-    emoji: '🧊', label: 'freddo', talk: 0.6, noise: 0.6, retaliate: 0.8,
+    color: '#6aa6c8', label: 'freddo', talk: 0.6, noise: 0.6, retaliate: 0.8,
     openers: ['Fatti.', 'Taccuino alla mano:'],
     closers: [],
   },
   permaloso: {
-    emoji: '🦔', label: 'permaloso', talk: 1, noise: 1, retaliate: 2.5,
+    color: '#9a6a3a', label: 'permaloso', talk: 1, noise: 1, retaliate: 2.5,
     openers: ['Sapete cosa?', 'Me la sono legata al dito.'],
     closers: ['E non lo dimentico.', 'Ve la farò pagare al voto.'],
   },
   diplomatico: {
-    emoji: '🕊', label: 'diplomatico', talk: 1, noise: 0.9, retaliate: 0.6,
+    color: '#d8d0b8', label: 'diplomatico', talk: 1, noise: 0.9, retaliate: 0.6,
     openers: ['Calma, ragioniamo.', 'Non facciamo errori stavolta.'],
     closers: ['Votiamo con la testa, non con la pancia.'],
   },
   teatrale: {
-    emoji: '🎭', label: 'teatrale', talk: 1.4, noise: 1.3, retaliate: 1.3,
+    color: '#9a3a8a', label: 'teatrale', talk: 1.4, noise: 1.3, retaliate: 1.3,
     openers: ['Per tutti i fantasmi del castello!', 'Ah, il tradimento!', 'Che dramma, che dramma.'],
     closers: ['Ricordatevi queste parole quando calerà la notte!', 'Il sipario sta per cadere.'],
   },
@@ -63,10 +64,9 @@ export function assignPersonas(g: Game, rng: Rng) {
 
 export const personaOf = (p: Player): Persona | null => (p.persona ? PERSONAS[p.persona] : null);
 
-/** Nome con l'emoji del carattere: "🦊 Ginevra". */
+/** Nome da mostrare nei testi. */
 export function tagName(p: Player): string {
-  const per = personaOf(p);
-  return per ? `${per.emoji} ${p.name}` : p.name;
+  return p.name;
 }
 
 /** Ogni carattere parla a modo suo. */

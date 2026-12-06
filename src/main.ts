@@ -35,6 +35,7 @@ import {
 } from './persona';
 import { installCardFx, shake, flash, coinRain, burstAt } from './fx';
 import qrcode from 'qrcode-generator';
+import { icon } from './icons';
 
 const rng = Math.random;
 const bg = startBackground(document.getElementById('bg') as HTMLCanvasElement);
@@ -94,7 +95,7 @@ async function passTo(p: Player, why: string) {
   const b = button(`Sono ${p.name}`);
   render(
     h('div', 'pass',
-      h('div', 'pass-icon', '⟲'),
+      h('div', 'pass-icon', icon('rotate')),
       h('p', 'pass-label', room ? 'Tocca a chi gioca da questo schermo:' : 'Passa il telefono a'),
       h('h1', 'pass-name', p.name),
       h('p', 'sub', why),
@@ -321,7 +322,7 @@ async function setup(): Promise<Game> {
           const del = button('✕', 'icon-btn');
           del.title = 'Togli dalla stanza';
           del.addEventListener('click', () => room!.kick(s.token!));
-          list.append(h('div', 'seat', h('span', 'tag phone', '📱 Telefono'),
+          list.append(h('div', 'seat', h('span', 'tag phone', icon('phone'), ' Telefono'),
             h('span', 'name-fixed', h('span', `net-dot ${online ? 'online' : 'offline'}`, '●'), ` ${s.name}`), del));
           return;
         }
@@ -330,7 +331,8 @@ async function setup(): Promise<Game> {
         input.placeholder = s.isBot ? 'Nome del bot' : 'Nome giocatore';
         input.maxLength = 14;
         input.addEventListener('input', () => (s.name = input.value));
-        const toggle = button(s.isBot ? '🎭 Bot' : '🙂 Amico', `tag ${s.isBot ? 'bot' : 'human'}`);
+        const toggle = button(s.isBot ? ' Bot' : ' Amico', `tag ${s.isBot ? 'bot' : 'human'}`);
+        toggle.prepend(icon(s.isBot ? 'mask' : 'person'));
         toggle.addEventListener('click', () => {
           s.isBot = !s.isBot;
           if (s.isBot && !s.name) s.name = BOT_NAMES.find((n) => !seats.some((x) => x.name === n)) ?? 'Bot';
@@ -346,7 +348,7 @@ async function setup(): Promise<Game> {
       });
       const nh = seats.filter((s) => !s.isBot).length;
       const np = seats.filter((s) => s.remote).length;
-      counter.textContent = `${seats.length} · ${nh} ${nh === 1 ? 'amico' : 'amici'}${np ? ` (${np} 📱)` : ''}, ${seats.length - nh} bot`;
+      counter.textContent = `${seats.length} · ${nh} ${nh === 1 ? 'amico' : 'amici'}${np ? ` (${np} col telefono)` : ''}, ${seats.length - nh} bot`;
       addHuman.disabled = addBot.disabled = seats.length >= MAX_PLAYERS;
       refreshTraitors();
     };
@@ -446,7 +448,7 @@ function showRules() {
       h('li', '', 'Ognuno riceve in segreto una carta: Fedele o Traditore. I Traditori si conoscono tra loro.'),
       h('li', '', 'Missione: il capo missione (a turno) sceglie una squadra di circa metà tavolo. Solo la squadra gioca carte coperte: l\'Oro riempie il montepremi, il Sabotaggio (solo Traditori) lo svuota. Se c\'è un sabotaggio, il colpevole è per forza in squadra.'),
       h('li', '', 'Premi segreti a chi ha dato oro: Scudo (salva da un omicidio), Pugnale (voto doppio), Lanterna (di notte illumini due persone e scopri se tra loro c\'è un Traditore).'),
-      h('li', '', 'Tavolo Rotondo: telefono al centro, tutto è pubblico. Parlate a voce e usate i pulsanti: 🔍 Interroga un bot (anche «cosa pensi di…?»), ☝ Accusa qualcuno con una prova del taccuino o d\'istinto, ✋ Sondaggio per alzata di mano. Se un bot vi accusa, rispondete: «Che prove hai?» smaschera le accuse senza fondamento. Poi si vota in segreto e il bandito rivela il ruolo.'),
+      h('li', '', 'Tavolo Rotondo: telefono al centro, tutto è pubblico. Parlate a voce e usate i pulsanti: Interroga un bot (anche «cosa pensi di…?»), Accusa qualcuno con una prova del taccuino o d\'istinto, Sondaggio per alzata di mano. Se un bot vi accusa, rispondete: «Che prove hai?» smaschera le accuse senza fondamento. Poi si vota in segreto e il bandito rivela il ruolo.'),
       h('li', '', 'Notte: i Traditori uccidono un Fedele (lo Scudo lo salva) oppure lo avvelenano (muore la mattina dopo, lo Scudo non basta, ma tutti capiscono che era Fedele). Se un Traditore è stato bandito, possono invece reclutare qualcuno con una lettera.'),
       h('li', '', 'Azione d\'ombra (una per notte): incastrare qualcuno con un indizio falso, che al mattino sembra identico agli indizi veri del castello, oppure rubargli un oggetto. I Traditori lasciano anche un segnale segreto: il nome da votare al Tavolo.'),
       h('li', '', 'I Fedeli di notte possono vegliare: a volte sentono passi o voci vicino alla stanza di qualcuno. Più spesso è un Traditore… ma non sempre.'),
@@ -477,7 +479,7 @@ function openNotebook() {
     }
     if (r.votes?.length) {
       const byTarget = new Map<number, string[]>();
-      for (const v of r.votes) byTarget.set(v.target, [...(byTarget.get(v.target) ?? []), nm(v.voter) + (v.weight > 1 ? ' 🗡' : '')]);
+      for (const v of r.votes) byTarget.set(v.target, [...(byTarget.get(v.target) ?? []), nm(v.voter) + (v.weight > 1 ? ' (pugnale)' : '')]);
       items.push(h('p', '', h('b', '', 'Voti')));
       for (const [t, voters] of byTarget) items.push(h('p', 'vote-line', `${nm(t)} ← ${voters.join(', ')}`));
     }
@@ -485,13 +487,13 @@ function openNotebook() {
     if (r.murdered !== undefined) items.push(h('p', '', `Assassinato nella notte: ${nm(r.murdered)}`));
     if (r.shielded) items.push(h('p', '', 'Notte: uno scudo ha salvato qualcuno'));
     if (r.recruited) items.push(h('p', 'red', 'Notte: una lettera è stata accettata'));
-    for (const c of r.contradictions ?? []) items.push(h('p', 'red', `⚠ ${c.text}`));
-    if (r.poisoned !== undefined) items.push(h('p', '', `🧪 Avvelenato: ${nm(r.poisoned)} (Fedele)`));
+    for (const c of r.contradictions ?? []) items.push(h('p', 'red', icon('warning'), ` ${c.text}`));
+    if (r.poisoned !== undefined) items.push(h('p', '', icon('flask'), ` Avvelenato: ${nm(r.poisoned)} (Fedele)`));
     if (r.poisonDeath !== undefined) items.push(h('p', '', `Morto per il veleno: ${nm(r.poisonDeath)}`));
-    if (r.theft) items.push(h('p', '', `🗝 Furto nella stanza di ${nm(r.theft.victim)}${r.theft.stolen ? '' : ' (niente da rubare)'}`));
-    for (const c of r.clues ?? []) items.push(h('p', '', `🔍 ${c.text}`));
-    for (const a of r.accusations ?? []) items.push(h('p', '', `☝ ${nm(a.by)} accusa ${nm(a.target)}${a.reason ? `: ${a.reason}` : ' (sensazione)'}`));
-    for (const pl of r.polls ?? []) items.push(h('p', '', `✋ Sondaggio su ${nm(pl.target)}: sì ${pl.yes.map(nm).join(', ') || '—'} · no ${pl.no.map(nm).join(', ') || '—'}`));
+    if (r.theft) items.push(h('p', '', icon('key'), ` Furto nella stanza di ${nm(r.theft.victim)}${r.theft.stolen ? '' : ' (niente da rubare)'}`));
+    for (const c of r.clues ?? []) items.push(h('p', '', icon('search'), ` ${c.text}`));
+    for (const a of r.accusations ?? []) items.push(h('p', '', icon('target'), ` ${nm(a.by)} accusa ${nm(a.target)}${a.reason ? `: ${a.reason}` : ' (sensazione)'}`));
+    for (const pl of r.polls ?? []) items.push(h('p', '', icon('hand'), ` Sondaggio su ${nm(pl.target)}: sì ${pl.yes.map(nm).join(', ') || '—'} · no ${pl.no.map(nm).join(', ') || '—'}`));
     for (const lw of r.lastWords ?? []) {
       const role = byId(game, lw.by).role;
       const known = lw.kind === 'ucciso' || !byId(game, lw.by).alive;
@@ -571,7 +573,11 @@ async function revealRoles() {
     game.players.some((p) => p.isBot) ? h('div', 'panel guests',
       h('h2', '', 'Gli ospiti automatici'),
       h('div', 'guest-list', ...game.players.filter((p) => p.isBot && p.persona).map((p) =>
-        h('span', 'guest', h('b', '', tagName(p)), h('small', '', PERSONAS[p.persona!].label))))) : null,
+        (() => {
+          const g = h('span', 'guest', h('i', 'guest-av', p.name.slice(0, 1).toUpperCase()), h('b', '', p.name), h('small', '', PERSONAS[p.persona!].label));
+          g.style.setProperty('--av', PERSONAS[p.persona!].color);
+          return g;
+        })()))) : null,
   );
   const go = button('Distribuisci');
   act(go);
@@ -651,7 +657,7 @@ function pickSquad(leader: Player, size: number): Promise<number[]> {
     confirm.addEventListener('click', () => resolve([...chosen]));
     render(
       heading(leader.name, 'Scegli la squadra'),
-      h('p', 'hint', 'Ascolta il tavolo, poi scegli. Il taccuino (📜) ti ricorda chi era nelle squadre sabotate.'),
+      h('p', 'hint', 'Ascolta il tavolo, poi scegli. Il taccuino (in alto a sinistra) ti ricorda chi era nelle squadre sabotate.'),
       list,
       count,
       confirm,
@@ -838,7 +844,7 @@ async function missionChain(m: Mission, squad: number[]): Promise<MissionResult>
 async function missionBoats(m: Mission, squad: number[]): Promise<MissionResult> {
   const boats = makeBoats(squad, rng);
   const go = button('Ai remi');
-  render(heading('Le barche', m.name), h('div', 'boat-list', ...boats.map((b, i) => h('div', 'boat', `⛵ ${i + 1}: ${names(b)}`))),
+  render(heading('Le barche', m.name), h('div', 'boat-list', ...boats.map((b, i) => h('div', 'boat', icon('boat'), ` ${i + 1}: ${names(b)}`))),
     h('p', 'hint', 'Ogni barca arriva o affonda: si saprà quale.'), go);
   await clicked(go);
   const { plays } = await collectCards(m, squad, false, (p) => {
@@ -855,7 +861,7 @@ async function missionBoats(m: Mission, squad: number[]): Promise<MissionResult>
   learnFromMission(game, squad, res.sabotages, flags);
   const list = h('div', 'boat-list', ...boats.map((b, i) => {
     const n = b.filter((id) => plays[id] === 'sabotaggio').length;
-    return h('div', `boat ${n ? 'sunk' : 'safe'}`, `⛵ ${i + 1}: ${names(b)}`, h('b', '', n ? ` — affondata${n > 1 ? ` (${n})` : ''}` : ' — arrivata'));
+    return h('div', `boat ${n ? 'sunk' : 'safe'}`, icon('boat'), ` ${i + 1}: ${names(b)}`, h('b', '', n ? ` — affondata${n > 1 ? ` (${n})` : ''}` : ' — arrivata'));
   }));
   await missionOutcome(m, res, 'Le barche', [list], [
     h('p', 'story', flags.length ? 'Su ogni barca affondata c\'è almeno un Traditore.' : 'Tutte le barche sono arrivate.'),
@@ -892,7 +898,7 @@ async function missionRiddles(m: Mission, squad: number[]): Promise<MissionResul
   const res = resolveMissionCustom(game, m, squad, contrib, rng, flags);
   learnFromMission(game, squad, res.sabotages, flags);
   const list = h('div', 'answers', ...answers.map((a) => h('div', `answer ${a.ok ? 'ok' : 'ko'}`,
-    h('b', '', `${a.ok ? '✔' : '✖'} ${nm(a.id)}`), h('span', '', `«${a.q}» → ${a.given}`))));
+    h('b', '', icon(a.ok ? 'check' : 'cross'), ` ${nm(a.id)}`), h('span', '', `«${a.q}» → ${a.given}`))));
   await missionOutcome(m, res, 'Le risposte', [list], [
     h('p', 'story', flags.length ? 'Sbagliare capita… ma a volte è voluto.' : 'Tutte giuste!'),
   ]);
@@ -1044,9 +1050,9 @@ function dayBrief(): HTMLElement | null {
   if (best && best.r.score >= 3) facts.push(`Il più credibile: ${best.p.name} ${stars(game, best.p.id)} — ${best.r.plus[0]}.`);
   if (today?.event && today.event !== 'calma') facts.push(`Evento: ${EVENTS.find((e) => e.id === today.event)!.name}.`);
   if (today?.mirror) facts.push(`Lo Specchio: ${nm(today.mirror.id)} aveva giocato ${today.mirror.play === 'sabotaggio' ? 'SABOTAGGIO' : 'Oro'}.`);
-  for (const c of yesterday?.contradictions ?? []) facts.push(`⚠ ${c.text}.`);
-  if (yesterday?.poisoned !== undefined && byId(game, yesterday.poisoned).alive) facts.push(`🧪 ${nm(yesterday.poisoned)} è avvelenato: è Fedele e morirà domattina.`);
-  for (const c of yesterday?.clues ?? []) facts.push(`🔍 ${c.text}`);
+  for (const c of yesterday?.contradictions ?? []) facts.push(`Contraddizione: ${c.text}.`);
+  if (yesterday?.poisoned !== undefined && byId(game, yesterday.poisoned).alive) facts.push(`${nm(yesterday.poisoned)} è avvelenato: è Fedele e morirà domattina.`);
+  for (const c of yesterday?.clues ?? []) facts.push(`Indizio: ${c.text}`);
   for (const lw of yesterday?.lastWords ?? []) facts.push(lw.kind === 'ucciso' ? `Il diario di ${nm(lw.by)} accusa ${nm(lw.target)}.` : `Le ultime parole di ${nm(lw.by)} accusano ${nm(lw.target)}.`);
   if (today?.mission) {
     const m = today.mission;
@@ -1077,8 +1083,11 @@ function bubble(who: Player | null, text: string, cls = '') {
   const el = h('div', `bubble ${human ? 'human' : ''} ${who ? 'has-av' : ''} ${cls}`,
     who ? h('b', '', `${who.name} `) : null,
     text);
-  // avatar: emoji del carattere per i bot, iniziale per gli amici
-  if (who) el.dataset.av = who.persona ? PERSONAS[who.persona].emoji : who.name.slice(0, 1).toUpperCase();
+  // avatar: iniziale, col colore del carattere per i bot
+  if (who) {
+    el.dataset.av = who.name.slice(0, 1).toUpperCase();
+    if (who.persona) el.style.setProperty('--av', PERSONAS[who.persona].color);
+  }
   return el;
 }
 
@@ -1090,7 +1099,8 @@ function botSay(bot: Player, text: string, cls = '') {
 /** Prima di parlare, il bot "scrive…": tre puntini, poi la frase. */
 async function typing(chat: HTMLElement, bot: Player, ms = 700 + rng() * 700) {
   const dots = h('div', 'bubble typing has-av', h('b', '', `${bot.name} `), h('span', 'dots', h('i', ''), h('i', ''), h('i', '')));
-  dots.dataset.av = bot.persona ? PERSONAS[bot.persona].emoji : '…';
+  dots.dataset.av = bot.name.slice(0, 1).toUpperCase();
+  if (bot.persona) dots.style.setProperty('--av', PERSONAS[bot.persona].color);
   say(chat, dots);
   await sleep(ms);
   dots.remove();
@@ -1100,10 +1110,16 @@ async function typing(chat: HTMLElement, bot: Player, ms = 700 + rng() * 700) {
 function flagContradiction(chat: HTMLElement | null, c: Contradiction | null) {
   if (!c) return;
   learnFromContradiction(game, c);
-  if (chat) say(chat, bubble(null, `⚠ Contraddizione! ${c.text}.`, 'sys contra'));
+  if (chat) say(chat, contraBubble(c.text));
   shake('soft');
   flash('rgba(160,20,20,0.18)', 500);
   sfxHeart();
+}
+
+function contraBubble(text: string) {
+  const b = bubble(null, ` Contraddizione! ${text}.`, 'sys contra');
+  b.prepend(icon('warning'));
+  return b;
 }
 
 // ---------- pannello dal basso (bottom sheet) ----------
@@ -1241,7 +1257,7 @@ async function doInterrogate(t: TableState) {
   if (now.length > before) {
     await sleep(600);
     for (const c of now.slice(before)) {
-      say(t.chat, bubble(null, `⚠ Contraddizione! ${c.text}.`, 'sys contra'));
+      say(t.chat, contraBubble(c.text));
       shake('soft');
       flash('rgba(160,20,20,0.18)', 500);
       sfxHeart();
@@ -1356,7 +1372,8 @@ async function doPoll(t: TableState) {
     await new Promise<void>((resolve) => {
       const list = h('div', 'choices');
       for (const p of hs) {
-        const b = button(`✋ ${p.name}`, `choice human ${yes.has(p.id) ? 'selected' : ''}`);
+        const b = button(` ${p.name}`, `choice human ${yes.has(p.id) ? 'selected' : ''}`);
+        b.prepend(icon('hand'));
         b.addEventListener('click', () => {
           if (yes.has(p.id)) yes.delete(p.id);
           else yes.add(p.id);
@@ -1384,9 +1401,9 @@ async function doPoll(t: TableState) {
   await sleep(900);
   sfxHeart();
   const res = h('div', 'bubble poll',
-    h('b', '', `✋ ${yes.size} per bandire ${target.name}`),
+    h('b', '', icon('hand'), ` ${yes.size} per bandire ${target.name}`),
     h('div', 'poll-names', [...yes].map(nm).join(', ') || 'nessuno'),
-    h('b', '', `✊ ${no.length} contrari`),
+    h('b', '', icon('cross'), ` ${no.length} contrari`),
     h('div', 'poll-names', no.map(nm).join(', ') || 'nessuno'),
   );
   say(t.chat, res);
@@ -1395,10 +1412,10 @@ async function doPoll(t: TableState) {
 // ---------- Situazioni al tavolo ----------
 
 /** Una scheda in chat con le possibili reazioni. Ritorna il valore scelto (o null se si lascia correre). */
-function situationCard(chat: HTMLElement, icon: string, text: string, options: { value: string; label: string; cls?: string }[]): Promise<string | null> {
+function situationCard(chat: HTMLElement, ico: string, text: string, options: { value: string; label: string; cls?: string }[]): Promise<string | null> {
   return new Promise((resolve) => {
     const row = h('div', 'sit-actions');
-    const card = h('div', 'situation', h('div', 'sit-head', h('span', 'sit-ico', icon), h('span', '', text)), row);
+    const card = h('div', 'situation', h('div', 'sit-head', icon(ico, 'sit-ico'), h('span', '', text)), row);
     let done = false;
     for (const o of options) {
       const b = button(o.label, `reply-btn ${o.cls ?? ''}`);
@@ -1430,7 +1447,7 @@ async function situationWhisper(t: TableState) {
   const [a, b] = pair;
   // di cosa parlavano davvero: il sospetto di a (o, tra traditori, la prossima vittima)
   const truth = botSuspicionPick(game, a, rng);
-  const v = await situationCard(t.chat, '👀', `${tagName(a)} si avvicina a ${tagName(b)} e gli sussurra qualcosa all'orecchio.`, [
+  const v = await situationCard(t.chat, 'eye', `${tagName(a)} si avvicina a ${tagName(b)} e gli sussurra qualcosa all'orecchio.`, [
     { value: 'ask', label: 'Chiedete cosa si sono detti' },
     { value: 'skip', label: 'Lasciate perdere', cls: 'muted' },
   ]);
@@ -1455,7 +1472,7 @@ async function situationPact(t: TableState) {
   if (!hs.length || !bs.length) return;
   const bot = pick(bs, rng);
   const human = pick(hs, rng);
-  const v = await situationCard(t.chat, '🤝', `${tagName(bot)} propone a ${human.name}: «Io non voto te, tu non voti me. Affare fatto?»`, [
+  const v = await situationCard(t.chat, 'pact', `${tagName(bot)} propone a ${human.name}: «Io non voto te, tu non voti me. Affare fatto?»`, [
     { value: 'yes', label: `${human.name}: accetto` },
     { value: 'no', label: `${human.name}: rifiuto`, cls: 'muted' },
   ]);
@@ -1478,7 +1495,7 @@ async function situationQuestion(t: TableState) {
   if (!hs.length || !bs.length) return;
   const bot = pick(bs, rng);
   const human = pick(hs, rng);
-  const v = await situationCard(t.chat, '❓', `${tagName(bot)} guarda ${human.name}: «E tu? Chi voti stasera?»`, [
+  const v = await situationCard(t.chat, 'question', `${tagName(bot)} guarda ${human.name}: «E tu? Chi voti stasera?»`, [
     { value: 'answer', label: `${human.name}: rispondo` },
     { value: 'dodge', label: 'Non lo dico', cls: 'muted' },
   ]);
@@ -1505,7 +1522,7 @@ async function situationQuestion(t: TableState) {
 async function situationTell(t: TableState) {
   const tl = tell(game, rng);
   if (!tl) return;
-  const v = await situationCard(t.chat, '🙈', tl.text, [
+  const v = await situationCard(t.chat, 'mask', tl.text, [
     { value: 'call', label: 'Fateglielo notare' },
     { value: 'skip', label: 'Lasciate stare', cls: 'muted' },
   ]);
@@ -1530,7 +1547,7 @@ async function situationQuarrel(t: TableState) {
   say(t.chat, botSay(a, `${b.name}, smettila di cambiare discorso!`));
   await typing(t.chat, b);
   say(t.chat, botSay(b, `Io? Sei tu che accusi tutti per non essere accusato, ${a.name}.`));
-  const v = await situationCard(t.chat, '⚔', `${tagName(a)} e ${tagName(b)} stanno litigando. Da che parte state?`, [
+  const v = await situationCard(t.chat, 'swords', `${tagName(a)} e ${tagName(b)} stanno litigando. Da che parte state?`, [
     { value: 'a', label: `Con ${a.name}` },
     { value: 'b', label: `Con ${b.name}` },
     { value: 'out', label: 'Resto fuori', cls: 'muted' },
@@ -1582,10 +1599,10 @@ async function discussion() {
   const pBtn = button('', 'tool');
   const dBtn = button('', 'tool');
   t.counters = () => {
-    dBtn.replaceChildren(h('span', 'tool-ico', '🛡'), h('span', '', 'Difendi'));
-    qBtn.replaceChildren(h('span', 'tool-ico', '🔍'), h('span', '', 'Interroga'), h('small', '', String(t.questions)));
-    aBtn.replaceChildren(h('span', 'tool-ico', '☝'), h('span', '', 'Accusa'));
-    pBtn.replaceChildren(h('span', 'tool-ico', '✋'), h('span', '', 'Sondaggio'), h('small', '', String(t.polls)));
+    dBtn.replaceChildren(icon('shield', 'tool-ico'), h('span', '', 'Difendi'));
+    qBtn.replaceChildren(icon('search', 'tool-ico'), h('span', '', 'Interroga'), h('small', '', String(t.questions)));
+    aBtn.replaceChildren(icon('target', 'tool-ico'), h('span', '', 'Accusa'));
+    pBtn.replaceChildren(icon('hand', 'tool-ico'), h('span', '', 'Sondaggio'), h('small', '', String(t.polls)));
   };
   t.counters();
   let busy = false;
@@ -1655,7 +1672,7 @@ async function discussion() {
 function voteReq(v: Player, candidates: number[], title: string, chainLines: Line[] = []): Req {
   const sig = game.signal;
   const signalLine: Line[] = v.role === 'traditore' && sig && sig.round === game.round && candidates.includes(sig.target) && sig.target !== v.id
-    ? [{ text: `🌑 Il segnale delle ombre: votate ${nm(sig.target)}.`, cls: 'story red' }]
+    ? [{ text: `Il segnale delle ombre: votate ${nm(sig.target)}.`, cls: 'story red', icon: 'moon' }]
     : [];
   return {
     t: 'pick', title, label: 'Scrivi un nome sulla lavagnetta:',
@@ -1740,7 +1757,7 @@ async function revealVotes(ballots: Ballot[]): Promise<number[]> {
     if (fast) continue;
     const f = makeFlipCard('voto', {
       title: byId(game, b.target).name,
-      subtitle: weight === 2 ? '🗡 voto doppio' : '',
+      subtitle: weight === 2 ? 'voto doppio (pugnale)' : '',
     });
     slot.replaceChildren(f.el);
     who.textContent = `Voto ${i} di ${ballots.length}: ${byId(game, b.voter).name} mostra la lavagnetta…`;
@@ -1776,7 +1793,7 @@ async function roundTable(): Promise<Player> {
   if (broken.length) {
     for (const c of broken) learnFromContradiction(game, c);
     const ok = button('Continua');
-    render(heading('⚠ Parole e voti non tornano', 'Il taccuino ricorda tutto'),
+    render(heading('Parole e voti non tornano', 'Il taccuino ricorda tutto'),
       h('div', 'contra-list', ...broken.map((c) => h('p', 'contra-item', c.text + '.'))),
       h('p', 'hint', 'Cambiare idea si può… ma il tavolo se ne ricorderà.'), ok);
     shake('soft');
@@ -1971,8 +1988,8 @@ async function nightPhase(): Promise<{ morning: MorningResult; suspicions: Recor
             t: 'choice', title: 'Il covo dei Traditori', card: covo,
             lines: [{ text: 'Come colpite stanotte?' }],
             options: [
-              { value: 'kill', label: '🗡 Omicidio — muore stanotte (lo Scudo può salvarlo)' },
-              { value: 'poison', label: '🧪 Veleno — muore domattina, lo Scudo non basta… ma tutti capiranno che era Fedele' },
+              { value: 'kill', icon: 'dagger', label: 'Omicidio — muore stanotte (lo Scudo può salvarlo)' },
+              { value: 'poison', icon: 'flask', label: 'Veleno — muore domattina, lo Scudo non basta… ma tutti capiranno che era Fedele' },
             ],
           });
         }
@@ -1991,8 +2008,8 @@ async function nightPhase(): Promise<{ morning: MorningResult; suspicions: Recor
           t: 'choice', title: 'Azione d\'ombra', card: covo,
           lines: [{ text: 'Una sola per notte, per tutta la squadra.' }],
           options: [
-            { value: 'frame', label: '🕯 Incastra qualcuno — domattina si troverà un indizio falso su di lui' },
-            { value: 'steal', label: '🗝 Ruba un oggetto — Scudo e Lanterna si distruggono, il Pugnale passa a te' },
+            { value: 'frame', icon: 'candle', label: 'Incastra qualcuno — domattina si troverà un indizio falso su di lui' },
+            { value: 'steal', icon: 'key', label: 'Ruba un oggetto — Scudo e Lanterna si distruggono, il Pugnale passa a te' },
             { value: 'none', label: 'Niente stanotte', cls: 'ghost' },
           ],
         });
@@ -2023,7 +2040,7 @@ async function nightPhase(): Promise<{ morning: MorningResult; suspicions: Recor
       const v = await io.ask<string>({
         t: 'choice', title: 'Notte',
         lines: [{ text: 'Dormi o resti sveglio ad ascoltare i corridoi?' }],
-        options: [{ value: 'dormi', label: '😴 Dormo' }, { value: 'veglia', label: '🕯 Veglio' }],
+        options: [{ value: 'dormi', label: 'Dormo', icon: 'sleep' }, { value: 'veglia', label: 'Veglio', icon: 'candle' }],
       });
       if (v === 'veglia') {
         const heard = rng() < 0.35 ? glimpse(p) : null;
@@ -2170,21 +2187,21 @@ async function morningPhase(m: MorningResult, suspicions: Record<number, number>
     flash('rgba(60,140,60,0.25)', 800);
     shake('soft');
     text.append(
-      h('p', 'story red', `🧪 ${v.name} si sente male: è stato avvelenato. Morirà domattina, e nessuno Scudo può salvarlo.`),
+      h('p', 'story red', icon('flask'), ` ${v.name} si sente male: è stato avvelenato. Morirà domattina, e nessuno Scudo può salvarlo.`),
       h('p', 'hint', `I Traditori avvelenano solo i Fedeli: ${v.name} è sicuramente Fedele. Ascoltatelo bene, oggi.`),
     );
   }
   // furto
   if (m.theft) {
     const v = byId(game, m.theft.victim);
-    text.append(h('p', 'story', m.theft.item
-      ? `🗝 Qualcuno è entrato nella stanza di ${v.name} e le ha rubato qualcosa.`
-      : `🗝 La stanza di ${v.name} è stata messa a soqquadro… ma non c'era niente da rubare.`));
+    text.append(h('p', 'story', icon('key'), m.theft.item
+      ? ` Qualcuno è entrato nella stanza di ${v.name} e le ha rubato qualcosa.`
+      : ` La stanza di ${v.name} è stata messa a soqquadro… ma non c'era niente da rubare.`));
   }
   // indizi: veri o piazzati dai Traditori, non si sa
   for (const c of m.clues ?? []) {
     await sleep(400);
-    const el = h('div', 'clue', h('span', 'clue-ico', '🔍'), h('span', '', c.text));
+    const el = h('div', 'clue', icon('search', 'clue-ico'), h('span', '', c.text));
     text.append(el);
     burstAt(el, { colors: ['#f2d48a', '#fff3c4'], count: 14, speed: 2.5 });
     sfxFlip();
@@ -2401,8 +2418,8 @@ async function mainMenu(): Promise<MenuChoice> {
     h('div', 'title-card', makeCard('retro')),
     heading('Il Tavolo Rotondo', 'Fedeli contro Traditori'),
     h('div', 'menu-cards',
-      h('div', 'panel', h('h2', '', '📱 Ognuno col suo telefono'), h('p', 'hint', 'Questo schermo va al centro del tavolo; gli amici entrano con il loro telefono da QR o codice. Le scelte segrete si fanno in contemporanea.')),
-      h('div', 'panel', h('h2', '', '🔄 Un solo telefono'), h('p', 'hint', 'Vi passate questo telefono per le scelte segrete. Funziona anche senza internet, anche da soli contro i bot.')),
+      h('div', 'panel', h('h2', '', icon('phone'), ' Ognuno col suo telefono'), h('p', 'hint', 'Questo schermo va al centro del tavolo; gli amici entrano con il loro telefono da QR o codice. Le scelte segrete si fanno in contemporanea.')),
+      h('div', 'panel', h('h2', '', icon('rotate'), ' Un solo telefono'), h('p', 'hint', 'Vi passate questo telefono per le scelte segrete. Funziona anche senza internet, anche da soli contro i bot.')),
     ),
     rules,
     host,
@@ -2539,7 +2556,8 @@ async function playOnce() {
 
 function setupChrome() {
   const mute = document.getElementById('mute') as HTMLButtonElement;
-  const upd = () => (mute.textContent = isMuted() ? '🔇' : '🔊');
+  const upd = () => mute.replaceChildren(icon(isMuted() ? 'mute' : 'sound'));
+  document.getElementById('notebook')!.replaceChildren(icon('scroll'));
   mute.addEventListener('click', () => {
     setMuted(!isMuted());
     if (!isMuted()) startDrone();

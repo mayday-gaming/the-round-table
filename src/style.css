@@ -553,3 +553,21 @@ details.panel ol { padding-left: 20px; font-size: 0.88rem; color: var(--muted); 
 .ally-bar { height: 8px; border-radius: 4px; background: rgba(58, 42, 20, 0.2); overflow: hidden; }
 .ally-bar i { display: block; height: 100%; background: #8a6418; border-radius: 4px; }
 .ally-n { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* ---------- icone disegnate ---------- */
+.ico { display: inline-flex; width: 1.1em; height: 1.1em; vertical-align: -0.18em; flex: none; }
+.ico svg { width: 100%; height: 100%; }
+.top-btn { display: grid; place-items: center; color: var(--gold); }
+.top-btn .ico { width: 20px; height: 20px; }
+.pass-icon .ico { width: 2.6rem; height: 2.6rem; }
+.tool-ico.ico { width: 22px; height: 22px; color: var(--gold); }
+.sit-ico.ico { width: 22px; height: 22px; color: var(--gold); margin-top: 1px; }
+.clue-ico.ico { width: 20px; height: 20px; color: var(--gold); }
+.rune .ico, .rune-btn .ico { width: 28px; height: 28px; color: var(--gold); }
+.tag .ico { margin-right: 2px; }
+.bubble.has-av::before { background: color-mix(in srgb, var(--av, #2a1f14) 35%, #140e09); border-color: var(--av, var(--gold-soft)); color: #f4ead2; }
+.guest { position: relative; flex-direction: row; gap: 6px; align-items: center; }
+.guest-av { font-style: normal; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-family: var(--serif); font-weight: 700; font-size: 0.8rem; background: color-mix(in srgb, var(--av) 40%, #140e09); border: 1px solid var(--av); }
+.guest small { margin-left: 2px; }
+.answer b .ico, .boat .ico { color: var(--gold); }
+.answer.ko b .ico { color: var(--red); }
